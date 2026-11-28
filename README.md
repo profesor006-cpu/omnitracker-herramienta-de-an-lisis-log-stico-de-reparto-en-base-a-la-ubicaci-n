@@ -42,8 +42,12 @@ El sistema unifica y normaliza registros provenientes de tres fuentes:
 ## 🛠️ Tecnologías Utilizadas
 
 * **Lenguaje:** Python 3.10+
-* **Procesamiento de Datos:** Pandas, NumPy
-* **Interfaz y Visualización:** Streamlit, Plotly / Folium
+* **Procesamiento y Análisis de Datos:** Pandas, NumPy
+* **Interfaz Interactiva:** Streamlit
+* **Visualización y Gráficas:** Plotly, Matplotlib
+* **Mapas y Geolocalización:** Folium, Streamlit-Folium
+* **Almacenamiento y Base de Datos:** PostgreSQL / Supabase
+* **Control de Versiones:** Git & GitHub
 
 ---
 
@@ -71,7 +75,7 @@ omnitracker/
 ├── requirements.txt        # Dependencias del proyecto
 ├── .gitignore              # Archivos y datos pesados ignorados por Git
 └── README.md               # Documentación general
-
+```
 ---
 
 ## 🚀 Instalación y Ejecución Local
