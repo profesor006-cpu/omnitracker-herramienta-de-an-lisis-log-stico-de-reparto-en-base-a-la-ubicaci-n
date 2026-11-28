@@ -1,8 +1,8 @@
 import streamlit as st
 from streamlit_folium import st_folium
-from data_provider import get_metricas_zonas, get_patrones_horarios, get_tiempos_logisticos
-from maps import crear_heatmap_folium, crear_mapa_retrasos_plotly
-from charts import (
+from src.data_provider import get_metricas_zonas, get_patrones_horarios, get_tiempos_logisticos
+from src.maps import crear_heatmap_folium, crear_mapa_retrasos_plotly
+from src.charts import (
     plot_ranking_zonas,
     plot_matriz_horarios,
     plot_preparacion_vs_transporte,
