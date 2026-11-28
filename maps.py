@@ -4,13 +4,25 @@ import plotly.express as px
 
 
 def crear_heatmap_folium(df_zonas, columna_peso="total_envios"):
-    """Preguntas 1, 2 y 3: Mapa de calor oscuro + marcadores con detalle y zonas en 0."""
+    """Preguntas 1, 2 y 3: Mapa de calor con OpenStreetMap en modo oscuro (sin API key)."""
     df_valid = df_zonas.dropna(subset=["lat", "lon"]).copy()
     if df_valid.empty:
-        return folium.Map(location=[10.48, -66.90], zoom_start=5, tiles="CartoDB dark_matter")
+        return folium.Map(location=[10.48, -66.90], zoom_start=5, tiles="OpenStreetMap")
 
     centro = [df_valid["lat"].mean(), df_valid["lon"].mean()]
-    mapa = folium.Map(location=centro, zoom_start=4, tiles="CartoDB dark_matter")
+    mapa = folium.Map(location=centro, zoom_start=4, tiles="OpenStreetMap")
+
+    # Oscurece solo los mosaicos de OpenStreetMap sin afectar marcadores ni el HeatMap
+    estilo_oscuro = folium.Element(
+        """
+        <style>
+            .leaflet-tile-pane {
+                filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(90%);
+            }
+        </style>
+        """
+    )
+    mapa.get_root().html.add_child(estilo_oscuro)
 
     df_activos = df_valid[df_valid[columna_peso] > 0]
     if not df_activos.empty:
@@ -44,7 +56,7 @@ def crear_heatmap_folium(df_zonas, columna_peso="total_envios"):
 
 
 def crear_mapa_retrasos_plotly(df_zonas):
-    """Pregunta 5: Mapa interactivo oscuro (sin API key)."""
+    """Pregunta 5: Mapa interactivo con OpenStreetMap (sin API key)."""
     df_valid = df_zonas.dropna(subset=["lat", "lon"]).copy()
     centro = (
         {"lat": df_valid["lat"].mean(), "lon": df_valid["lon"].mean()}
@@ -72,7 +84,7 @@ def crear_mapa_retrasos_plotly(df_zonas):
         size_max=32,
         center=centro,
         zoom=3.5,
-        map_style="carto-darkmatter",
+        map_style="open-street-map",
         labels={
             "pct_retraso": "% Retraso",
             "total_envios": "Envíos",
