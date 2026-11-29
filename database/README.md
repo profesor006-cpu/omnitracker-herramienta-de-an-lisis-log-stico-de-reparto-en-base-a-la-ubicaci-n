@@ -1,6 +1,6 @@
 # Módulo `databaseOT.py` — Base de Datos, Autenticación y Analítica
 
-Módulo central en Python que conecta **Omnitracker** con **Supabase**. Gestiona catálogos geográficos, autenticación segura de usuarios, control de vehículos y envíos, y entrega datos listos en **Pandas** para el análisis logístico.
+Módulo central en Python que conecta **Omnitracker** con **Supabase**. Gestiona catálogos geográficos, autenticación segura de usuarios, control de vehículos y envíos (con cálculo histórico automático de ETA y tiempos reales de entrega), y entrega datos listos en **Pandas** para el análisis logístico.
 
 ## 1. Configuración rápida
 
@@ -18,7 +18,7 @@ Módulo central en Python que conecta **Omnitracker** con **Supabase**. Gestiona
 
 ## 2. Catálogo de funciones
 
-*(Todas las funciones incluyen el parámetro opcional `client=None`; si no se pasa, se conectan automáticamente).*
+*(Todas las funciones de consulta o escritura incluyen el parámetro opcional `client=None`; si no se pasa, se conectan automáticamente).*
 
 > **Helpers internos (`get_client` y `norm`):** `get_client()` abre la conexión con Supabase usando el `.env` y `norm(valor)` limpia espacios y pasa textos a mayúsculas. Ambas se ejecutan automáticamente dentro de las demás funciones del módulo, por lo que normalmente no necesitas llamarlas por separado.
 
@@ -50,13 +50,16 @@ Módulo central en Python que conecta **Omnitracker** con **Supabase**. Gestiona
 | `obtener_vehiculo_por_placa(...)` | `placa` | Antes de crear un vehículo o al buscarlo por matrícula. | Busca un vehículo específico por su placa o retorna `None`. |
 | `actualizar_estado_vehiculo(...)` | `id_vehiculo`, `nuevo_estado` | Cuando una unidad pasa a ruta, mantenimiento o vuelve a estar disponible. | Cambia `estadooperativo` de un vehículo existente. |
 
-### Envíos
+### Envíos, cálculo de ETA y formato de tiempos
 
 | Función | Parámetros clave | Cuándo usarla | Descripción |
 | :--- | :--- | :--- | :--- |
-| `crear_envio(...)` | `id_cliente`, `id_vehiculo`, `pais_origen`, `estado_origen`, `municipio_origen`, `pais_destino`, `estado_destino`, `municipio_destino`, `distancia`, `eta_estimado_min`, `tiempo_salida`, `tiempo_entrega`, `estado_envio="EN CAMINO"`, `duracion_real_min=None` | Al despachar o registrar un nuevo envío validando cliente, vehículo y rutas. | Valida las referencias y ubicaciones antes de insertar en `envios`. |
+| `calcular_eta_politica(...)` | `id_vehiculo`, `pais_origen`, `estado_origen`, `municipio_origen`, `pais_destino`, `estado_destino`, `municipio_destino`, `eta_defecto_min=120.0` | Para previsualizar o calcular el ETA estimado en minutos antes de despachar un envío. | Promedia `duracion_real_min` de envíos `ENTREGADO` con el mismo `tipo_vehiculo` siguiendo la cascada **municipio destino → estado destino → país destino**; si no hay historial, retorna `eta_defecto_min`. |
+| `crear_envio(...)` | `id_cliente`, `id_vehiculo`, `pais_origen`, `estado_origen`, `municipio_origen`, `pais_destino`, `estado_destino`, `municipio_destino`, `distancia`, `eta_estimado_min`, `tiempo_salida`, `tiempo_entrega`, `estado_envio="EN CAMINO"`, `duracion_real_min=None` | Al despachar o registrar un nuevo envío validando cliente, vehículo y rutas. | Valida entidades y ubicaciones, **anula `eta_estimado_min` recibido** y asigna automáticamente el promedio calculado por `calcular_eta_politica`. |
 | `listar_envios(...)` | `estado_envio=None`, `id_cliente=None` | Para consultar el historial o estado de envíos en menús, tablas o vistas. | Lista envíos del más reciente al más antiguo con filtros opcionales. |
-| `actualizar_estado_envio(...)` | `id_envio`, `nuevo_estado`, `duracion_real_min=None`, `tiempo_entrega=None` | Al cambiar el estado de un envío (por ejemplo, a `ENTREGADO` o cancelado). | Actualiza el estado y, al entregar sin duración manual, calcula `duracion_real_min` desde `tiempo_salida`. |
+| `actualizar_estado_envio(...)` | `id_envio`, `nuevo_estado`, `duracion_real_min=None`, `tiempo_entrega=None` | Al cambiar el estado de un envío (por ejemplo, a `ENTREGADO` o cancelado). | Al marcar `ENTREGADO` sin `tiempo_entrega` manual, toma la hora actual del sistema, registra `tiempo_entrega` y calcula `duracion_real_min` contra `tiempo_salida` para futuros promedios. |
+| `minutos_a_dhms(...)` | `minutos` | Al convertir una duración numérica en minutos a un formato legible para el usuario. | Devuelve un diccionario con `dias`, `horas`, `minutos`, `segundos` y el texto formateado (ej. `0d 02h 00m 00s`), o `None` si es nulo. |
+| `formatear_envio_para_vista(...)` | `envio` | Antes de imprimir o mostrar un envío en menús o interfaces sin alterar su valor numérico en BD. | Retorna una copia del envío agregando la clave `eta_dhms` en formato `Xd YYh ZZm WWs` (o `"N/A"`). |
 
 ### Analítica con Pandas
 
@@ -81,6 +84,36 @@ if usuario:
     print(f"Bienvenido {usuario['nombre']} ({usuario['rol']})")
 else:
     print("Credenciales inválidas")
+```
+
+### Despacho, visualización de ETA y entrega automática
+```python
+from datetime import datetime
+from database import databaseOT as db
+
+# 1. Crear envío (eta_estimado_min se calcula automáticamente según historial del tipo_vehiculo)
+envio = db.crear_envio(
+    id_cliente="CLI-001",
+    id_vehiculo=1,
+    pais_origen="VENEZUELA",
+    estado_origen="DISTRITO CAPITAL",
+    municipio_origen="LIBERTADOR",
+    pais_destino="VENEZUELA",
+    estado_destino="MIRANDA",
+    municipio_destino="CHACAO",
+    distancia=10.5,
+    eta_estimado_min=0,
+    tiempo_salida=datetime.now(),
+    tiempo_entrega=None,
+)
+
+# 2. Formatear para mostrar en interfaz (mantiene eta_estimado_min numérico en BD)
+envio_vista = db.formatear_envio_para_vista(envio)
+print(f"Envío #{envio_vista['id_envio']} - ETA: {envio_vista['eta_dhms']}")
+
+# 3. Marcar como entregado (toma la hora actual y calcula duracion_real_min solo)
+envio_entregado = db.actualizar_estado_envio(envio["id_envio"], "ENTREGADO")
+print(f"Duración real: {envio_entregado['duracion_real_min']} min")
 ```
 
 ### Carga de datos para analítica y gráficos (Streamlit / ETL)
