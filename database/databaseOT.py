@@ -15,6 +15,18 @@ def norm(valor):
     return " ".join(str(valor).strip().upper().split())
 
 
+# Convierte fechas/horas a string ISO o a None si vienen vacías o como texto "None"/"null"
+def _normalizar_fecha_iso(valor):
+    if valor is None:
+        return None
+    if hasattr(valor, "isoformat"):
+        return valor.isoformat()
+    texto = str(valor).strip()
+    if not texto or texto.lower() in ("none", "null", "nan"):
+        return None
+    return texto
+
+
 def get_client():
     url_supabase = os.getenv("SUPABASE_URL")
     clave_supabase = os.getenv("SUPABASE_KEY")
@@ -440,17 +452,23 @@ def crear_envio(
         client=cliente_bd,
     )
 
-    salida_iso = (
-        tiempo_salida.isoformat()
-        if hasattr(tiempo_salida, "isoformat")
-        else (str(tiempo_salida) if tiempo_salida is not None else None)
-    )
-    # Evita guardar la cadena "None" en columnas timestamp cuando aún no hay entrega
-    entrega_iso = (
-        tiempo_entrega.isoformat()
-        if hasattr(tiempo_entrega, "isoformat")
-        else (str(tiempo_entrega) if tiempo_entrega is not None else None)
-    )
+    estado_norm = norm(estado_envio)
+    # Limpia valores vacíos o texto "None"/"null" para que Supabase guarde NULL y no falle
+    salida_iso = _normalizar_fecha_iso(tiempo_salida)
+    entrega_iso = _normalizar_fecha_iso(tiempo_entrega)
+
+    # Si se crea ya como ENTREGADO sin hora de entrega, registra la hora actual
+    if estado_norm == "ENTREGADO" and entrega_iso is None:
+        entrega_iso = datetime.now().isoformat()
+
+    duracion_normalizada = None
+    if duracion_real_min is not None and str(duracion_real_min).strip().lower() not in (
+        "",
+        "none",
+        "null",
+        "nan",
+    ):
+        duracion_normalizada = round(max(0.0, float(duracion_real_min)), 2)
 
     datos_envio = {
         "id_cliente": cliente_normalizado,
@@ -462,15 +480,11 @@ def crear_envio(
         "estado_destino": estado_dest_norm,
         "municipio_destino": municipio_dest_norm,
         "distancia": round(max(0.0, float(distancia)), 2),
-        "estado_envio": norm(estado_envio),
+        "estado_envio": estado_norm,
         "eta_estimado_min": eta_promedio_min,
         "tiempo_salida": salida_iso,
         "tiempo_entrega": entrega_iso,
-        "duracion_real_min": (
-            round(max(0.0, float(duracion_real_min)), 2)
-            if duracion_real_min is not None
-            else None
-        ),
+        "duracion_real_min": duracion_normalizada,
     }
 
     insercion_envio = cliente_bd.table("envios").insert(datos_envio).execute()
