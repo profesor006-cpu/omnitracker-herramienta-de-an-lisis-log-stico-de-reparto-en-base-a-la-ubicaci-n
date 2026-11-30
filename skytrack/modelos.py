@@ -24,7 +24,7 @@ class Cliente(Usuario):
 
     def filtrar_envios_propios(self, todos_los_envios: List['Envio']) -> List['Envio']:
         """Filtra y retorna solo los envíos que pertenecen a este cliente."""
-        return [envio for envio in todos_los_envios if envio.cliente_id == self.idi]
+        return [envio for envio in todos_los_envios if envio.cliente_id == self.id]
     
     def desde_dict(cls, d: Dict[str, Any]) -> 'Cliente':
         """Convierte un diccionario de la BD en una instancia de Cliente."""
@@ -116,57 +116,30 @@ class Dron:
 # CLASE: Envio
 class Envio:
     """Vinculación de dron, cliente, ubicaciones y marcas de tiempo."""
-    def __init__(self, id_envio: str, dron_id: str, cliente_id: str, 
-                 estado_destino: str, municipio_destino: str, direccion_destino: str, 
-                 operador_id: str, eta_minutos: int,
-                 fecha_compra: Optional[str] = None, distancia: float = 0.0):
-        
-        # Vinculaciones
+    def __init__(self, id_envio: str, dron_id: str, cliente_id: str,
+                 estado_destino: str, municipio_destino: str, direccion_destino: str,
+                 operador_id: str, eta_estimado_min: float,
+                 distancia: float = 0.0, tiempo_salida: Optional[float] = None):
         self.id = id_envio
         self.dron_id = dron_id
         self.cliente_id = cliente_id
         self.operador_id = operador_id
-        
-        # Ubicación
+
         self.estado_destino = estado_destino
         self.municipio_destino = municipio_destino
         self.direccion_destino = direccion_destino
-        self.fecha_compra = fecha_compra
-        self.distancia = distancia
-        
-        # Manejo de Estados y Marcas de tiempo (Timestamps)
-        self.estado_envio = "En Camino"
-        self.timestamp_salida = time.time()
-        self.timestamp_entrega = None
-        self.timestamp_retorno = None
-        
-        # Métricas de vuelo
-        self.eta_minutos = eta_minutos
-        self.tiempo_real_vuelo_minutos = None
+        self.distancia = float(distancia)
 
-    def desde_dict(cls, d: Dict[str, Any]) -> 'Envio':
-        """Convierte un diccionario de la BD en una instancia de Envio."""
-        return cls(
-            id_envio=d["id"],
-            dron_id=d["dron_id"],
-            cliente_id=d["cliente_id"],
-            estado_destino=d["estado_destino"],
-            municipio_destino=d["municipio_destino"],
-            direccion_destino=d["direccion_destino"],
-            operador_id=d["operador_id"],
-            eta_minutos=d.get("eta_minutos"),
-            fecha_compra=d.get("fecha_compra"),
-            distancia=float(d.get("distancia") or 0.0),
-            estado_envio=d.get("estado_envio", "En Camino"),
-            timestamp_salida=d.get("timestamp_salida"),
-            timestamp_entrega=d.get("timestamp_entrega"),
-            timestamp_retorno=d.get("timestamp_retorno"),
-            tiempo_real_vuelo_minutos=d.get("tiempo_real_vuelo_minutos")
+        self.estado_envio = "EN CAMINO"
+        self.tiempo_salida = tiempo_salida if tiempo_salida is not None else time.time()
+        self.tiempo_entrega = None
+        self.tiempo_retorno = None
 
-        )
+        self.eta_estimado_min = float(eta_estimado_min)
+        self.duracion_real_min = None
 
     def a_dict(self) -> Dict[str, Any]:
-        """Convierte la instancia de Envio en un diccionario para la BD."""
+        """Convierte la instancia de Envio en un diccionario."""
         return {
             "id": self.id,
             "dron_id": self.dron_id,
@@ -174,25 +147,24 @@ class Envio:
             "estado_destino": self.estado_destino,
             "municipio_destino": self.municipio_destino,
             "direccion_destino": self.direccion_destino,
-            "fecha_compra": self.fecha_compra,
-            "distancia": self.distancia,
+            "distancia": float(self.distancia),
             "estado_envio": self.estado_envio,
-            "timestamp_salida": self.timestamp_salida,
-            "timestamp_entrega": self.timestamp_entrega,
-            "timestamp_retorno": self.timestamp_retorno,
-            "eta_minutos": self.eta_minutos,
-            "tiempo_real_vuelo_minutos": self.tiempo_real_vuelo_minutos,
+            "tiempo_salida": self.tiempo_salida,
+            "tiempo_entrega": self.tiempo_entrega,
+            "tiempo_retorno": self.tiempo_retorno,
+            "eta_estimado_min": float(self.eta_estimado_min),
+            "duracion_real_min": self.duracion_real_min,
             "operador_id": self.operador_id
         }
 
     def registrar_entrega(self):
-        """Registra el momento exacto de la entrega y cambia el estado."""
-        self.timestamp_entrega = time.time()
-        self.estado_envio = "Entregado"
+        """Registra la hora de entrega, actualiza el estado y calcula la duración."""
+        self.tiempo_entrega = time.time()
+        self.estado_envio = "ENTREGADO"
+        if self.tiempo_salida:
+            self.duracion_real_min = round((self.tiempo_entrega - self.tiempo_salida) / 60, 2)
 
     def registrar_retorno(self):
         """Registra el momento en que el dron vuelve a la base."""
-        self.timestamp_retorno = time.time()
-        self.estado_envio = "Retornando"
-        if self.timestamp_salida:
-            self.tiempo_real_vuelo_minutos = (self.timestamp_retorno - self.timestamp_salida) / 60
+        self.tiempo_retorno = time.time()
+        self.estado_envio = "RETORNANDO"
