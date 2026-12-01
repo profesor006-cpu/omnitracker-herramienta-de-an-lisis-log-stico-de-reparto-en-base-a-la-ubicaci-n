@@ -1,383 +1,363 @@
-import time
+import os
+from datetime import datetime
+import pandas as pd
 import streamlit as st
 
-# Catálogo base de ubicaciones (compatibles con tablas estados y municipios)
-UBICACIONES_CATALOGO = {
-    "Distrito Capital": ["Libertador"],
-    "Miranda": ["Chacao", "Baruta", "Sucre", "El Hatillo"],
-    "Carabobo": ["Valencia", "Naguanagua"],
-    "Zulia": ["Maracaibo", "San Francisco"],
-    "Mérida": ["Libertador (Mérida)"],
-}
+from database.databaseOT import (
+    get_client,
+    norm,
+    listar_paises,
+    listar_estados,
+    listar_municipios,
+    crear_usuario,
+    iniciar_sesion,
+    crear_vehiculo,
+    listar_vehiculos,
+    actualizar_estado_vehiculo as db_actualizar_estado_vehiculo,
+    calcular_eta_politica,
+    crear_envio,
+    listar_envios,
+    actualizar_estado_envio,
+)
 
-ESTADOS_VEHICULO = ["Disponible", "En Camino", "Retornando", "Mantenimiento", "Extraviado"]
-TIPOS_VEHICULO = ["Dron", "Moto", "Furgoneta", "Camión"]
+TOKEN_OPERADOR = os.getenv("TOKEN_OPERADOR", "SKYTRACK2026")
+UMBRAL_EXTRAVIO_MIN = 180.0
 
-
-def _inicializar_bd_demo():
-    """Simula la estructura JSON/BD de SkyTrack + BD Omnitracker en memoria."""
-    ahora = time.time()
-    return {
-        "config": {
-            "token_operador": "SKYTRACK2026",
-            "eta_defecto_minutos": 45,
-            "umbral_extravio_minutos": 180,
-        },
-        "usuarios": {
-            "clientes": [
-                {
-                    "id": "CLI-001",
-                    "nombre": "María Pérez",
-                    "contrasena": "1234",
-                    "estado": "Miranda",
-                    "municipio": "Chacao",
-                    "direccion": "Av. Francisco de Miranda, Torre Este, Piso 4",
-                },
-                {
-                    "id": "CLI-002",
-                    "nombre": "Carlos Gómez",
-                    "contrasena": "1234",
-                    "estado": "Distrito Capital",
-                    "municipio": "Libertador",
-                    "direccion": "Av. Universidad, Edif. Centro, Apto 12",
-                },
-            ],
-            "operadores": [
-                {
-                    "id": "OPE-001",
-                    "nombre": "Anthony Prado (Admin)",
-                    "contrasena": "1234",
-                }
-            ],
-        },
-        "vehiculos": [
-            {"id": "UNT-01", "placa": "DRN-350A", "tipo": "Dron", "modelo": "DJI Matrice 350", "estado": "En Camino", "envio_activo_id": "ENV-001"},
-            {"id": "UNT-02", "placa": "DRN-030B", "tipo": "Dron", "modelo": "DJI FlyCart 30", "estado": "Disponible", "envio_activo_id": None},
-            {"id": "UNT-03", "placa": "AB421CD", "tipo": "Moto", "modelo": "Yamaha FZ-25", "estado": "Retornando", "envio_activo_id": "ENV-002"},
-            {"id": "UNT-04", "placa": "DRN-900C", "tipo": "Dron", "modelo": "Autel Dragonfish", "estado": "En Camino", "envio_activo_id": "ENV-003"},
-        ],
-        "envios": [
-            {
-                "id": "ENV-001",
-                "vehiculo_id": "UNT-01",
-                "cliente_id": "CLI-001",
-                "estado_destino": "Miranda",
-                "municipio_destino": "Chacao",
-                "direccion_destino": "Av. Francisco de Miranda, Torre Este, Piso 4",
-                "estado_envio": "En Camino",
-                "timestamp_salida": ahora - (18 * 60),
-                "timestamp_entrega": None,
-                "timestamp_retorno": None,
-                "eta_minutos": 25.0,
-                "tiempo_real_minutos": None,
-                "operador_id": "OPE-001",
-            },
-            {
-                "id": "ENV-002",
-                "vehiculo_id": "UNT-03",
-                "cliente_id": "CLI-002",
-                "estado_destino": "Distrito Capital",
-                "municipio_destino": "Libertador",
-                "direccion_destino": "Av. Universidad, Edif. Centro, Apto 12",
-                "estado_envio": "Entregado",
-                "timestamp_salida": ahora - (75 * 60),
-                "timestamp_entrega": ahora - (43 * 60),
-                "timestamp_retorno": None,
-                "eta_minutos": 35.0,
-                "tiempo_real_minutos": 32.0,
-                "operador_id": "OPE-001",
-            },
-            {
-                "id": "ENV-003",
-                "vehiculo_id": "UNT-04",
-                "cliente_id": "CLI-002",
-                "estado_destino": "Distrito Capital",
-                "municipio_destino": "Libertador",
-                "direccion_destino": "Av. Universidad, Edif. Centro, Apto 12",
-                "estado_envio": "En Camino",
-                "timestamp_salida": ahora - (210 * 60),
-                "timestamp_entrega": None,
-                "timestamp_retorno": None,
-                "eta_minutos": 32.0,
-                "tiempo_real_minutos": None,
-                "operador_id": "OPE-001",
-            },
-        ],
-        "historial_eta": {
-            "municipios": {
-                "Libertador": {"estado": "Distrito Capital", "tiempos_minutos": [32.0], "promedio_minutos": 32.0}
-            },
-            "estados": {
-                "Distrito Capital": {"tiempos_minutos": [32.0], "promedio_minutos": 32.0}
-            },
-        },
-    }
+ESTADOS_VEHICULO = ["DISPONIBLE", "EN CAMINO", "RETORNANDO", "MANTENIMIENTO", "EXTRAVIADO"]
+TIPOS_VEHICULO = ["DRON", "MOTO", "FURGONETA", "CAMION"]
 
 
-def cargar_bd() -> dict:
-    """Puente de lectura (tus compañeros lo reemplazarán por la llamada a la API/BD)."""
-    if "omnitracker_bd" not in st.session_state:
-        st.session_state["omnitracker_bd"] = _inicializar_bd_demo()
-    return st.session_state["omnitracker_bd"]
+def _ahora_compatible(dt_ref: datetime) -> datetime:
+    """Devuelve datetime.now() alineado con la zona horaria de dt_ref."""
+    if dt_ref.tzinfo is not None:
+        return datetime.now(dt_ref.tzinfo)
+    return datetime.now()
 
 
-def guardar_bd(data: dict) -> bool:
-    """Puente de escritura (tus compañeros lo reemplazarán por POST/PUT a la API/BD)."""
-    st.session_state["omnitracker_bd"] = data
-    return True
+def calcular_minutos_transcurridos(tiempo_salida_raw) -> float | None:
+    if not tiempo_salida_raw:
+        return None
+    try:
+        salida_dt = datetime.fromisoformat(str(tiempo_salida_raw).replace("Z", "+00:00"))
+        ahora = _ahora_compatible(salida_dt)
+        return max(0.0, (ahora - salida_dt).total_seconds() / 60.0)
+    except Exception:
+        return None
 
 
 # ==============================================================================
-# ALGORITMO ETA EN CASCADA (Municipio -> Estado -> Defecto)
+# CATÁLOGO GEOGRÁFICO (CACHEADO DESDE SUPABASE)
 # ==============================================================================
-def obtener_eta_cascada(estado: str, municipio: str) -> tuple[float, str]:
-    data = cargar_bd()
-    historial = data.get("historial_eta", {})
+@st.cache_data(ttl=600, show_spinner=False)
+def obtener_paises() -> list[str]:
+    try:
+        return listar_paises()
+    except Exception:
+        return []
 
-    datos_muni = historial.get("municipios", {}).get(municipio)
-    if datos_muni and datos_muni.get("promedio_minutos") is not None:
-        return datos_muni["promedio_minutos"], f"Historial del Municipio ({municipio})"
 
-    datos_edo = historial.get("estados", {}).get(estado)
-    if datos_edo and datos_edo.get("promedio_minutos") is not None:
-        return datos_edo["promedio_minutos"], f"Promedio General del Estado ({estado})"
+@st.cache_data(ttl=600, show_spinner=False)
+def obtener_estados(pais: str) -> list[str]:
+    if not pais:
+        return []
+    try:
+        return listar_estados(pais)
+    except Exception:
+        return []
 
-    eta_defecto = float(data.get("config", {}).get("eta_defecto_minutos", 45))
-    return eta_defecto, "Valor Estándar por Defecto (Zona Nueva)"
+
+@st.cache_data(ttl=600, show_spinner=False)
+def obtener_municipios(pais: str, estado: str) -> list[str]:
+    if not pais or not estado:
+        return []
+    try:
+        return listar_municipios(pais, estado)
+    except Exception:
+        return []
 
 
 # ==============================================================================
-# AUTENTICACIÓN Y REGISTRO DE USUARIOS
+# AUTENTICACIÓN Y USUARIOS (SUPABASE)
 # ==============================================================================
 def autenticar_usuario(rol: str, user_id: str, contrasena: str, token: str = "") -> tuple[bool, str, dict | None]:
-    data = cargar_bd()
-    uid = user_id.strip().upper()
+    rol_norm = norm(rol)
+    if rol_norm == "OPERADOR" and token.strip() != TOKEN_OPERADOR:
+        return False, "Acceso denegado: Token de seguridad empresarial incorrecto.", None
 
-    if rol == "Cliente":
-        for cli in data["usuarios"]["clientes"]:
-            if cli["id"].upper() == uid:
-                if cli["contrasena"] == contrasena:
-                    return True, f"Bienvenido/a, {cli['nombre']}", {**cli, "rol": "Cliente"}
-                return False, "Contraseña incorrecta.", None
-        return False, f"No se encontró ningún cliente con el ID '{uid}'.", None
+    try:
+        usuario = iniciar_sesion(user_id, contrasena)
+    except Exception as e:
+        return False, f"Error de conexión con Supabase: {e}", None
 
-    elif rol == "Operador":
-        token_real = data.get("config", {}).get("token_operador", "SKYTRACK2026")
-        if token.strip() != token_real:
-            return False, "Acceso denegado: Token de seguridad empresarial incorrecto.", None
-        for op in data["usuarios"]["operadores"]:
-            if op["id"].upper() == uid:
-                if op["contrasena"] == contrasena:
-                    return True, f"Bienvenido/a, {op['nombre']}", {**op, "rol": "Operador"}
-                return False, "Contraseña incorrecta.", None
-        return False, f"No se encontró ningún operador con el ID '{uid}'.", None
+    if not usuario:
+        return False, "ID de usuario o contraseña incorrectos.", None
 
-    return False, "Rol inválido.", None
+    if norm(usuario.get("rol")) != rol_norm:
+        return False, f"Esta cuenta tiene rol '{usuario.get('rol')}', no '{rol_norm}'.", None
+
+    perfil = {
+        "id": usuario["id_usuario"],
+        "nombre": usuario["nombre"],
+        "rol": "Operador" if rol_norm == "OPERADOR" else "Cliente",
+        "pais": usuario.get("nombre_pais") or "VENEZUELA",
+        "estado": usuario.get("nombre_estado") or "",
+        "municipio": usuario.get("nombre_municipio") or "",
+        "direccion": usuario.get("direccion") or "",
+    }
+    return True, f"Bienvenido/a, {perfil['nombre']}", perfil
 
 
-def registrar_cliente(user_id: str, nombre: str, contrasena: str, estado: str, municipio: str, direccion: str) -> tuple[bool, str]:
-    data = cargar_bd()
-    uid = user_id.strip().upper()
-    if not uid or not nombre.strip() or not contrasena or not direccion.strip():
-        return False, "Todos los campos son obligatorios."
-    if any(c["id"].upper() == uid for c in data["usuarios"]["clientes"]):
-        return False, f"El ID '{uid}' ya está registrado."
-
-    data["usuarios"]["clientes"].append({
-        "id": uid,
-        "nombre": nombre.strip(),
-        "contrasena": contrasena,
-        "estado": estado,
-        "municipio": municipio,
-        "direccion": direccion.strip(),
-    })
-    guardar_bd(data)
-    return True, f"Cliente '{nombre.strip()}' ({uid}) registrado con éxito."
+def registrar_cliente(
+    user_id: str,
+    nombre: str,
+    contrasena: str,
+    pais: str,
+    estado: str,
+    municipio: str,
+    direccion: str,
+) -> tuple[bool, str]:
+    if not user_id.strip() or not nombre.strip() or not contrasena or not direccion.strip():
+        return False, "Completa todos los campos obligatorios."
+    try:
+        creado = crear_usuario(
+            id_usuario=user_id,
+            nombre=nombre,
+            password=contrasena,
+            rol="CLIENTE",
+            pais=pais,
+            estado=estado,
+            municipio=municipio,
+            direccion=direccion,
+        )
+        return True, f"Cliente '{creado['nombre']}' ({creado['id_usuario']}) registrado en Supabase."
+    except Exception as e:
+        return False, f"No se pudo registrar el cliente: {e}"
 
 
 def registrar_operador(user_id: str, nombre: str, contrasena: str, token: str) -> tuple[bool, str]:
-    data = cargar_bd()
-    token_real = data.get("config", {}).get("token_operador", "SKYTRACK2026")
-    if token.strip() != token_real:
+    if token.strip() != TOKEN_OPERADOR:
         return False, "Token de Seguridad Empresarial inválido."
-
-    uid = user_id.strip().upper()
-    if not uid or not nombre.strip() or not contrasena:
-        return False, "Todos los campos son obligatorios."
-    if any(o["id"].upper() == uid for o in data["usuarios"]["operadores"]):
-        return False, f"El ID '{uid}' ya existe."
-
-    data["usuarios"]["operadores"].append({
-        "id": uid,
-        "nombre": nombre.strip(),
-        "contrasena": contrasena,
-    })
-    guardar_bd(data)
-    return True, f"Operador '{nombre.strip()}' ({uid}) registrado con éxito."
+    if not user_id.strip() or not nombre.strip() or not contrasena:
+        return False, "Completa todos los campos obligatorios."
+    try:
+        creado = crear_usuario(
+            id_usuario=user_id,
+            nombre=nombre,
+            password=contrasena,
+            rol="OPERADOR",
+        )
+        return True, f"Operador '{creado['nombre']}' ({creado['id_usuario']}) registrado en Supabase."
+    except Exception as e:
+        return False, f"No se pudo registrar el operador: {e}"
 
 
-# ==============================================================================
-# GESTIÓN DE FLOTA (AGREGAR UNIDADES Y EDITAR ESTADOS)
-# ==============================================================================
-def agregar_vehiculo(vehiculo_id: str, placa: str, tipo: str, modelo: str, estado: str = "Disponible") -> tuple[bool, str]:
-    data = cargar_bd()
-    vid = vehiculo_id.strip().upper()
-    vplaca = placa.strip().upper()
-    vmodelo = modelo.strip()
-
-    if not vid or not vplaca or not vmodelo:
-        return False, "Completa el ID, la placa/matrícula y el modelo de la unidad."
-    if any(v["id"].upper() == vid for v in data["vehiculos"]):
-        return False, f"Ya existe una unidad con el ID '{vid}'."
-    if any(v.get("placa", "").upper() == vplaca for v in data["vehiculos"]):
-        return False, f"Ya existe una unidad registrada con la placa '{vplaca}'."
-
-    data["vehiculos"].append({
-        "id": vid,
-        "placa": vplaca,
-        "tipo": tipo,
-        "modelo": vmodelo,
-        "estado": estado,
-        "envio_activo_id": None,
-    })
-    guardar_bd(data)
-    return True, f"Unidad {vid} ({tipo} • {vmodelo}) agregada correctamente a la flota."
-
-
-def actualizar_estado_vehiculo(vehiculo_id: str, nuevo_estado: str) -> tuple[bool, str]:
-    data = cargar_bd()
-    vehiculo = next((v for v in data["vehiculos"] if v["id"].upper() == vehiculo_id.upper()), None)
-    if not vehiculo:
-        return False, f"No se encontró la unidad '{vehiculo_id}'."
-
-    vehiculo["estado"] = nuevo_estado
-    # Si pasa manualmente a Disponible o Mantenimiento, se desvincula el envío activo
-    if nuevo_estado in ["Disponible", "Mantenimiento"]:
-        vehiculo["envio_activo_id"] = None
-
-    guardar_bd(data)
-    return True, f"Estado de {vehiculo_id} actualizado a '{nuevo_estado}'."
+def listar_clientes() -> list[dict]:
+    try:
+        client = get_client()
+        resp = (
+            client.table("usuarios")
+            .select("id_usuario, nombre, nombre_pais, nombre_estado, nombre_municipio, direccion")
+            .eq("rol", "CLIENTE")
+            .order("id_usuario")
+            .execute()
+        )
+        return resp.data or []
+    except Exception:
+        return []
 
 
 # ==============================================================================
-# ACCIONES OPERATIVAS (DESPACHO, RETORNO A BASE, EXTRAVÍOS)
+# FLOTA DE VEHÍCULOS (SUPABASE)
 # ==============================================================================
-def despachar_envio(operador_id: str, cliente_id: str, vehiculo_id: str) -> tuple[bool, str]:
-    data = cargar_bd()
-    cliente = next((c for c in data["usuarios"]["clientes"] if c["id"].upper() == cliente_id.upper()), None)
-    vehiculo = next((v for v in data["vehiculos"] if v["id"].upper() == vehiculo_id.upper()), None)
+def obtener_flota() -> list[dict]:
+    try:
+        return listar_vehiculos()
+    except Exception:
+        return []
 
-    if not cliente:
-        return False, "Cliente no encontrado."
-    if not vehiculo or vehiculo["estado"] != "Disponible":
-        return False, "La unidad seleccionada no está disponible."
 
-    nuevo_id = f"ENV-{len(data['envios']) + 1:03d}"
-    eta_min, criterio = obtener_eta_cascada(cliente["estado"], cliente["municipio"])
+def agregar_vehiculo(placa: str, tipo_vehiculo: str, modelo: str, estado_operativo: str = "DISPONIBLE") -> tuple[bool, str]:
+    if not placa.strip() or not modelo.strip():
+        return False, "Completa la placa/matrícula y el modelo de la unidad."
+    try:
+        nuevo = crear_vehiculo(
+            placa=placa,
+            tipo_vehiculo=tipo_vehiculo,
+            modelo=modelo,
+            estado_operativo=estado_operativo,
+        )
+        return True, f"Unidad #{nuevo['id_vehiculo']} [{nuevo['placa']}] ({nuevo['tipo_vehiculo']}) registrada en Supabase."
+    except Exception as e:
+        return False, f"No se pudo registrar la unidad: {e}"
 
-    nuevo_envio = {
-        "id": nuevo_id,
-        "vehiculo_id": vehiculo["id"],
-        "cliente_id": cliente["id"],
-        "estado_destino": cliente["estado"],
-        "municipio_destino": cliente["municipio"],
-        "direccion_destino": cliente["direccion"],
-        "estado_envio": "En Camino",
-        "timestamp_salida": time.time(),
-        "timestamp_entrega": None,
-        "timestamp_retorno": None,
-        "eta_minutos": eta_min,
-        "tiempo_real_minutos": None,
-        "operador_id": operador_id,
-    }
 
-    vehiculo["estado"] = "En Camino"
-    vehiculo["envio_activo_id"] = nuevo_id
-    data["envios"].append(nuevo_envio)
-    guardar_bd(data)
-    return True, f"Envío {nuevo_id} despachado con {vehiculo['id']} ({vehiculo['modelo']}). ETA: {eta_min} min ({criterio})."
+def actualizar_estado_vehiculo(id_vehiculo: int, nuevo_estado: str) -> tuple[bool, str]:
+    try:
+        db_actualizar_estado_vehiculo(int(id_vehiculo), nuevo_estado)
+        return True, f"Estado de unidad #{id_vehiculo} actualizado a {norm(nuevo_estado)}."
+    except Exception as e:
+        return False, f"Error actualizando unidad #{id_vehiculo}: {e}"
+
+
+# ==============================================================================
+# ENVÍOS, ETA Y CONTROL OPERATIVO (SUPABASE)
+# ==============================================================================
+def obtener_envios(id_cliente: str | None = None, estado_envio: str | None = None) -> list[dict]:
+    try:
+        return listar_envios(estado_envio=estado_envio, id_cliente=id_cliente)
+    except Exception:
+        return []
+
+
+def estimar_eta_ruta(
+    id_vehiculo: int | None,
+    pais_orig: str,
+    edo_orig: str,
+    muni_orig: str,
+    pais_dest: str,
+    edo_dest: str,
+    muni_dest: str,
+) -> float:
+    try:
+        veh_id = id_vehiculo
+        if veh_id is None:
+            flota = obtener_flota()
+            if not flota:
+                return 120.0
+            veh_id = flota[0]["id_vehiculo"]
+
+        return calcular_eta_politica(
+            id_vehiculo=int(veh_id),
+            pais_origen=pais_orig,
+            estado_origen=edo_orig,
+            municipio_origen=muni_orig,
+            pais_destino=pais_dest,
+            estado_destino=edo_dest,
+            municipio_destino=muni_dest,
+        )
+    except Exception:
+        return 120.0
+
+
+def despachar_envio(
+    id_cliente: str,
+    id_vehiculo: int,
+    pais_orig: str,
+    edo_orig: str,
+    muni_orig: str,
+    pais_dest: str,
+    edo_dest: str,
+    muni_dest: str,
+    distancia_km: float,
+) -> tuple[bool, str]:
+    try:
+        nuevo = crear_envio(
+            id_cliente=id_cliente,
+            id_vehiculo=int(id_vehiculo),
+            pais_origen=pais_orig,
+            estado_origen=edo_orig,
+            municipio_origen=muni_orig,
+            pais_destino=pais_dest,
+            estado_destino=edo_dest,
+            municipio_destino=muni_dest,
+            distancia=float(distancia_km),
+            eta_estimado_min=0,
+            tiempo_salida=datetime.now().isoformat(),
+            tiempo_entrega=None,
+            estado_envio="EN CAMINO",
+        )
+        db_actualizar_estado_vehiculo(int(id_vehiculo), "EN CAMINO")
+        return (
+            True,
+            f"Envío #{nuevo['id_envio']} despachado en Supabase (Unidad #{id_vehiculo}). "
+            f"ETA asignado: {nuevo.get('eta_estimado_min')} min.",
+        )
+    except Exception as e:
+        return False, f"Error al despachar envío: {e}"
+
+
+def confirmar_recepcion_cliente(id_envio: int) -> tuple[bool, str]:
+    try:
+        actualizado = actualizar_estado_envio(int(id_envio), "ENTREGADO")
+        id_veh = actualizado.get("id_vehiculo")
+        if id_veh is not None:
+            db_actualizar_estado_vehiculo(int(id_veh), "RETORNANDO")
+        dur = actualizado.get("duracion_real_min")
+        return (
+            True,
+            f"Envío #{id_envio} marcado como ENTREGADO ({dur} min). "
+            f"La unidad #{id_veh} cambió a estado RETORNANDO.",
+        )
+    except Exception as e:
+        return False, f"No se pudo confirmar la recepción: {e}"
 
 
 def confirmar_retorno_base() -> tuple[int, str]:
-    data = cargar_bd()
-    retornando = [v for v in data["vehiculos"] if v["estado"] == "Retornando"]
-    if not retornando:
-        return 0, "No hay unidades retornando a base en este momento."
-
-    envios_dict = {e["id"]: e for e in data["envios"]}
-    for v in retornando:
-        env_id = v.get("envio_activo_id")
-        if env_id and env_id in envios_dict:
-            envios_dict[env_id]["timestamp_retorno"] = time.time()
-        v["estado"] = "Disponible"
-        v["envio_activo_id"] = None
-
-    guardar_bd(data)
-    return len(retornando), f"{len(retornando)} unidad(es) recibida(s) en base y marcadas como 'Disponible'."
+    try:
+        retornando = listar_vehiculos(estado_operativo="RETORNANDO")
+        if not retornando:
+            return 0, "No hay unidades en estado RETORNANDO en este momento."
+        for v in retornando:
+            db_actualizar_estado_vehiculo(int(v["id_vehiculo"]), "DISPONIBLE")
+        return len(retornando), f"{len(retornando)} unidad(es) recibida(s) en base y marcadas como DISPONIBLE."
+    except Exception as e:
+        return 0, f"Error al confirmar retorno: {e}"
 
 
-def verificar_extraviados() -> list[str]:
-    data = cargar_bd()
-    umbral = data.get("config", {}).get("umbral_extravio_minutos", 180)
-    envios_por_id = {e["id"]: e for e in data["envios"]}
+def verificar_extraviados(umbral_min: float = UMBRAL_EXTRAVIO_MIN) -> list[str]:
     alertas = []
-
-    for v in data["vehiculos"]:
-        if v["estado"] in ["En Camino", "Retornando"] and v.get("envio_activo_id"):
-            env = envios_por_id.get(v["envio_activo_id"])
-            if env and env.get("timestamp_salida"):
-                min_volando = (time.time() - env["timestamp_salida"]) / 60
-                if min_volando > umbral:
-                    v["estado"] = "Extraviado"
-                    env["estado_envio"] = "Extraviado"
-                    alertas.append(f"Unidad {v['id']} (Envío {env['id']}) marcada como EXTRAVIADA ({min_volando:.1f} min > {umbral} min).")
-
-    if alertas:
-        guardar_bd(data)
+    try:
+        en_camino = listar_envios(estado_envio="EN CAMINO")
+        for env in en_camino:
+            min_trans = calcular_minutos_transcurridos(env.get("tiempo_salida"))
+            if min_trans is not None and min_trans > umbral_min:
+                actualizar_estado_envio(int(env["id_envio"]), "EXTRAVIADO")
+                if env.get("id_vehiculo") is not None:
+                    db_actualizar_estado_vehiculo(int(env["id_vehiculo"]), "EXTRAVIADO")
+                alertas.append(
+                    f"Envío #{env['id_envio']} (Unidad #{env['id_vehiculo']}) marcado como EXTRAVIADO "
+                    f"({min_trans:.1f} min > {umbral_min:.0f} min)."
+                )
+    except Exception as e:
+        alertas.append(f"Error al verificar extravíos: {e}")
     return alertas
 
 
-# ==============================================================================
-# ACCIONES DE CLIENTE (CONFIRMAR RECEPCIÓN Y ACTUALIZAR HISTORIAL ETA)
-# ==============================================================================
-def confirmar_recepcion_cliente(envio_id: str) -> tuple[bool, str]:
-    data = cargar_bd()
-    envio = next((e for e in data["envios"] if e["id"] == envio_id), None)
-    if not envio or envio["estado_envio"] != "En Camino":
-        return False, "El envío no se encuentra 'En Camino'."
+def obtener_promedios_eta_historicos() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Calcula promedios históricos reales por Estado y Municipio desde envíos ENTREGADOS."""
+    entregados = obtener_envios(estado_envio="ENTREGADO")
+    if not entregados:
+        return pd.DataFrame(), pd.DataFrame()
 
-    ahora = time.time()
-    salida = envio.get("timestamp_salida") or ahora
-    tiempo_real_min = round(max(0.1, (ahora - salida) / 60), 2)
+    df = pd.DataFrame(entregados)
+    df["duracion_real_min"] = pd.to_numeric(df["duracion_real_min"], errors="coerce")
+    df = df.dropna(subset=["duracion_real_min"])
+    if df.empty:
+        return pd.DataFrame(), pd.DataFrame()
 
-    envio["timestamp_entrega"] = ahora
-    envio["tiempo_real_minutos"] = tiempo_real_min
-    envio["estado_envio"] = "Entregado"
-
-    for v in data["vehiculos"]:
-        if v["id"] == envio["vehiculo_id"]:
-            v["estado"] = "Retornando"
-            break
-
-    edo = envio["estado_destino"]
-    muni = envio["municipio_destino"]
-    hist_muni = data["historial_eta"].setdefault("municipios", {})
-    hist_edo = data["historial_eta"].setdefault("estados", {})
-
-    if muni not in hist_muni:
-        hist_muni[muni] = {"estado": edo, "tiempos_minutos": [], "promedio_minutos": None}
-    hist_muni[muni]["tiempos_minutos"].append(tiempo_real_min)
-    hist_muni[muni]["promedio_minutos"] = round(sum(hist_muni[muni]["tiempos_minutos"]) / len(hist_muni[muni]["tiempos_minutos"]), 2)
-
-    if edo not in hist_edo:
-        hist_edo[edo] = {"tiempos_minutos": [], "promedio_minutos": None}
-    hist_edo[edo]["tiempos_minutos"].append(tiempo_real_min)
-    hist_edo[edo]["promedio_minutos"] = round(sum(hist_edo[edo]["tiempos_minutos"]) / len(hist_edo[edo]["tiempos_minutos"]), 2)
-
-    guardar_bd(data)
-    return (
-        True,
-        f"Paquete {envio_id} recibido en {tiempo_real_min} min. "
-        f"Nuevo ETA promedio en {muni}: {hist_muni[muni]['promedio_minutos']} min. "
-        f"La unidad {envio['vehiculo_id']} ahora está 'Retornando' a base.",
+    df_edos = (
+        df.groupby("estado_destino", as_index=False)
+        .agg(
+            Promedio_min=("duracion_real_min", "mean"),
+            Entregas=("id_envio", "count"),
+        )
+        .rename(columns={"estado_destino": "Estado", "Promedio_min": "Promedio (min)"})
     )
+    df_edos["Promedio (min)"] = df_edos["Promedio (min)"].round(2)
+
+    df_munis = (
+        df.groupby(["municipio_destino", "estado_destino"], as_index=False)
+        .agg(
+            Promedio_min=("duracion_real_min", "mean"),
+            Entregas=("id_envio", "count"),
+        )
+        .rename(
+            columns={
+                "municipio_destino": "Municipio",
+                "estado_destino": "Estado",
+                "Promedio_min": "Promedio (min)",
+            }
+        )
+    )
+    df_munis["Promedio (min)"] = df_munis["Promedio (min)"].round(2)
+    return df_edos, df_munis

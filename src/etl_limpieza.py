@@ -23,7 +23,6 @@ COLUMNAS_MAESTRAS = [
 
 
 def _limpiar_texto(texto: str) -> str:
-    """Elimina tildes, espacios extra y convierte a minúsculas para comparar."""
     if pd.isna(texto) or not str(texto).strip():
         return ""
     sin_tildes = "".join(
@@ -34,14 +33,12 @@ def _limpiar_texto(texto: str) -> str:
 
 
 def _normalizar_ciudad(municipio: str, estado: str = "") -> str:
-    """Estandariza nombres de municipios/ciudades para cruzar con geo_utils.py."""
     clave_muni = _limpiar_texto(municipio)
     clave_edo = _limpiar_texto(estado)
 
     if not clave_muni:
         return ""
 
-    # Desambiguación: Libertador existe en Distrito Capital y en Mérida
     if clave_muni == "libertador" and clave_edo == "merida":
         return "Libertador (Mérida)"
 
@@ -61,12 +58,14 @@ def _normalizar_ciudad(municipio: str, estado: str = "") -> str:
 
 
 def _finalizar_esquema(df: pd.DataFrame) -> pd.DataFrame:
-    """Completa coordenadas, filtra registros corruptos y estandariza columnas."""
     if df is None or df.empty:
         return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
 
     df = df.copy()
-    df["fecha_compra"] = pd.to_datetime(df["fecha_compra"], errors="coerce")
+    df["fecha_compra"] = pd.to_datetime(df["fecha_compra"], errors="coerce", utc=False)
+    # Elimina zona horaria si viene con offset (Supabase ISO) para unificar con Olist/DataCo
+    if hasattr(df["fecha_compra"].dt, "tz") and df["fecha_compra"].dt.tz is not None:
+        df["fecha_compra"] = df["fecha_compra"].dt.tz_localize(None)
 
     cols_numericas = [
         "lat",
@@ -80,14 +79,22 @@ def _finalizar_esquema(df: pd.DataFrame) -> pd.DataFrame:
     for col in cols_numericas:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    # Rellenar lat/lon faltantes usando el catálogo de src/geo_utils.py
+    # Rellenar lat/lon faltantes usando municipio + respaldo por estado
     sin_coords = df["lat"].isna() | df["lon"].isna()
     if sin_coords.any():
-        coords = df.loc[sin_coords, "municipio"].apply(obtener_coordenadas)
-        df.loc[sin_coords, "lat"] = coords.apply(lambda c: c[0])
-        df.loc[sin_coords, "lon"] = coords.apply(lambda c: c[1])
+        coords = [
+            obtener_coordenadas(m, e)
+            for m, e in zip(df.loc[sin_coords, "municipio"], df.loc[sin_coords, "estado"])
+        ]
+        df.loc[sin_coords, "lat"] = np.array(
+            [np.nan if c[0] is None else float(c[0]) for c in coords],
+            dtype="float64",
+        )
+        df.loc[sin_coords, "lon"] = np.array(
+            [np.nan if c[1] is None else float(c[1]) for c in coords],
+            dtype="float64",
+        )
 
-    # Eliminar filas con fechas nulas, tiempos imposibles o sin coordenadas válidas
     df = df.dropna(
         subset=[
             "fecha_compra",
@@ -106,7 +113,6 @@ def _finalizar_esquema(df: pd.DataFrame) -> pd.DataFrame:
         & (df["distancia_km"] >= 0)
     ].copy()
 
-    # Desviación positiva = retraso; negativa o cero = entregado a tiempo
     df["desviacion_h"] = (df["duracion_real_h"] - df["eta_estimado_h"]).round(2)
     df["en_retraso"] = df["desviacion_h"] > 0
 
@@ -115,10 +121,8 @@ def _finalizar_esquema(df: pd.DataFrame) -> pd.DataFrame:
 
     return df[COLUMNAS_MAESTRAS].reset_index(drop=True)
 
-# 1. EXTRACCIÓN Y LIMPIEZA: OLIST (Brazilian E-Commerce)
 
 def procesar_olist(ruta_data: str = "data") -> pd.DataFrame:
-    """Cruza órdenes, clientes, vendedores y geolocalización de Olist en horas y km."""
     base = Path(ruta_data)
     archivos = {
         "orders": base / "olist_orders_dataset.csv",
@@ -207,10 +211,8 @@ def procesar_olist(ruta_data: str = "data") -> pd.DataFrame:
     })
     return _finalizar_esquema(salida)
 
-# 2. EXTRACCIÓN Y LIMPIEZA: DATACO SMART SUPPLY CHAIN
 
 def procesar_dataco(ruta_csv: str = "data/DataCoSupplyChainDataset.csv") -> pd.DataFrame:
-    """Limpia el CSV de DataCo (latin-1) y convierte días programados/reales a horas."""
     ruta = Path(ruta_csv)
     if not ruta.exists():
         return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
@@ -226,13 +228,19 @@ def procesar_dataco(ruta_csv: str = "data/DataCoSupplyChainDataset.csv") -> pd.D
     transporte_h = (duracion_real_h - prep_h).clip(lower=0.5)
 
     municipios_norm = [
-        _normalizar_ciudad(c, e) for c, e in zip(df["Order City"], df["Order State"])
+        _normalizar_ciudad(c, e) for c, e in zip(df["Customer City"], df["Customer State"])
     ]
+    paises_norm = (
+        df["Customer Country"]
+        .astype(str)
+        .str.strip()
+        .replace({"EE. UU.": "Estados Unidos"})
+    )
 
     salida = pd.DataFrame({
         "fuente": "DataCo",
-        "pais": df["Order Country"].astype(str).str.title().str.strip(),
-        "estado": df["Order State"].astype(str).str.title().str.strip(),
+        "pais": paises_norm,
+        "estado": df["Customer State"].astype(str).str.upper().str.strip(),
         "municipio": municipios_norm,
         "lat": df["Latitude"],
         "lon": df["Longitude"],
@@ -245,65 +253,60 @@ def procesar_dataco(ruta_csv: str = "data/DataCoSupplyChainDataset.csv") -> pd.D
     })
     return _finalizar_esquema(salida)
 
-# 3. EXTRACCIÓN Y LIMPIEZA: SKYTRACK 
 
-
-def procesar_skytrack(ruta_json: str = "data/envios_simulados.json") -> pd.DataFrame:
-    """Extrae envíos entregados de Supabase (databaseOT.py) o respaldo JSON local."""
-    # Prioridad 1: Consultar vista_envios_analitica desde Supabase
+def procesar_skytrack() -> pd.DataFrame:
+    """Extrae envíos entregados desde Supabase (vista analítica o tabla envios)."""
+    df_sb = pd.DataFrame()
     try:
-        from database.databaseOT import obtener_envios_df
+        from database.databaseOT import obtener_envios_df, listar_envios
 
-        df_sb = obtener_envios_df()
-        if not df_sb.empty:
-            df_ent = df_sb[df_sb["estado_envio"] == "ENTREGADO"].copy()
-            if not df_ent.empty:
-                dur_h = pd.to_numeric(df_ent["duracion_real_min"], errors="coerce") / 60.0
-                eta_h = pd.to_numeric(df_ent["eta_estimado_min"], errors="coerce") / 60.0
-                municipios_norm = [
-                    _normalizar_ciudad(m, e)
-                    for m, e in zip(df_ent["municipio_destino"], df_ent["estado_destino"])
-                ]
+        try:
+            df_sb = obtener_envios_df()
+        except Exception:
+            df_sb = pd.DataFrame(listar_envios() or [])
 
-                salida = pd.DataFrame({
-                    "fuente": "SkyTrack",
-                    "pais": df_ent["pais_destino"].astype(str).str.title().str.strip(),
-                    "estado": df_ent["estado_destino"].astype(str).str.title().str.strip(),
-                    "municipio": municipios_norm,
-                    "lat": np.nan,
-                    "lon": np.nan,
-                    "distancia_km": df_ent["distancia"],
-                    "fecha_compra": df_ent["tiempo_salida"],
-                    "preparacion_h": 0.0,
-                    "transporte_h": dur_h,
-                    "eta_estimado_h": eta_h,
-                    "duracion_real_h": dur_h,
-                })
-                return _finalizar_esquema(salida)
+        if df_sb.empty:
+            return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
+
+        df_ent = df_sb[df_sb["estado_envio"].astype(str).str.upper() == "ENTREGADO"].copy()
+        if df_ent.empty:
+            return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
+
+        dur_h = (pd.to_numeric(df_ent["duracion_real_min"], errors="coerce") / 60.0).clip(lower=0.01)
+        eta_h = (pd.to_numeric(df_ent["eta_estimado_min"], errors="coerce") / 60.0).clip(lower=0.01)
+        municipios_norm = [
+            _normalizar_ciudad(m, e)
+            for m, e in zip(df_ent["municipio_destino"], df_ent["estado_destino"])
+        ]
+
+        salida = pd.DataFrame({
+            "fuente": "SkyTrack",
+            "pais": df_ent["pais_destino"].astype(str).str.title().str.strip(),
+            "estado": df_ent["estado_destino"].astype(str).str.title().str.strip(),
+            "municipio": municipios_norm,
+            "lat": np.nan,
+            "lon": np.nan,
+            "distancia_km": pd.to_numeric(df_ent["distancia"], errors="coerce").fillna(0.0),
+            "fecha_compra": pd.to_datetime(df_ent["tiempo_salida"], errors="coerce"),
+            "preparacion_h": 0.0,
+            "transporte_h": dur_h,
+            "eta_estimado_h": eta_h,
+            "duracion_real_h": dur_h,
+        })
+        return _finalizar_esquema(salida)
     except Exception:
-        pass
+        return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
 
-# 4. CARGA UNIFICADA (FUNCIÓN PRINCIPAL PARA data_provider.py)
 
 def obtener_dataset_maestro(ruta_data: str = "data") -> pd.DataFrame:
     """Unifica las 3 fuentes limpias en un solo DataFrame listo para analítica."""
     partes = [
         procesar_olist(ruta_data),
         procesar_dataco(f"{ruta_data}/DataCoSupplyChainDataset.csv"),
-        procesar_skytrack(f"{ruta_data}/envios_simulados.json"),
+        procesar_skytrack(),
     ]
     validas = [df for df in partes if df is not None and not df.empty]
     if not validas:
         return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
 
     return pd.concat(validas, ignore_index=True)
-
-
-if __name__ == "__main__":
-    df_maestro = obtener_dataset_maestro()
-    print(f"Registros limpios totales: {len(df_maestro)}")
-    if not df_maestro.empty:
-        print("\n--- Distribución por fuente ---")
-        print(df_maestro["fuente"].value_counts())
-        print("\n--- Muestra ---")
-        print(df_maestro.head())
