@@ -1,5 +1,6 @@
 import pandas as pd
 import streamlit as st
+from src.descargar_datos import asegurar_datasets
 from src.etl_limpieza import obtener_dataset_maestro
 from src.motor_metricas import (
     calcular_metricas_zonas,
@@ -8,8 +9,9 @@ from src.motor_metricas import (
 )
 
 
-@st.cache_data(ttl=120, show_spinner="Cargando y unificando datasets logísticos...")
+@st.cache_data(ttl=120, show_spinner="Verificando y cargando datasets logísticos (la primera vez puede tardar ~1 min)...")
 def _cargar_dataset_maestro_cacheado() -> pd.DataFrame:
+    asegurar_datasets(ruta_data="data")
     return obtener_dataset_maestro(ruta_data="data")
 
 

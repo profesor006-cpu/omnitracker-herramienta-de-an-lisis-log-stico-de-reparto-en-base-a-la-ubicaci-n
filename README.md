@@ -84,3 +84,10 @@ omnitracker/
    ```bash
    git clone [https://github.com/profesor006-cpu/omnitracker-herramienta-de-an-lisis-log-stico-de-reparto-en-base-a-la-ubicaci-n.git](https://github.com/profesor006-cpu/omnitracker-herramienta-de-an-lisis-log-stico-de-reparto-en-base-a-la-ubicaci-n.git)
    cd omnitracker-herramienta-de-an-lisis-log-stico-de-reparto-en-base-a-la-ubicaci-n
+2. ## Instalación y ejecución
+   1. Instalar dependencias:
+   `pip install -r requirements.txt`
+   2. Crear el archivo `.env` en la raíz con `SUPABASE_URL` y `SUPABASE_KEY`.
+   3. Ejecutar la aplicación:
+   `python -m streamlit run app.py`
+   *(Al iniciar por primera vez, la app descargará automáticamente los CSV de Olist y DataCo dentro de `data/`).*
