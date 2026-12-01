@@ -22,6 +22,8 @@ from src.operations_provider import (
     ESTADOS_VEHICULO,
     TIPOS_VEHICULO,
     UMBRAL_EXTRAVIO_MIN,
+    minutos_a_dhms,
+    formatear_dhms,
     obtener_paises,
     obtener_estados,
     obtener_municipios,
@@ -104,9 +106,36 @@ st.markdown(
             font-weight: 600;
         }
         [data-testid="stMetricValue"] {
-            font-size: 1.55rem;
+            font-size: clamp(1.1rem, 1.45vw, 1.45rem);
             color: #F8FAFC;
             font-weight: 700;
+        }
+        .eta-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 0.75rem;
+            margin-top: 0.4rem;
+        }
+        .eta-box {
+            background-color: #0F172A;
+            border: 1px solid #334155;
+            border-top: 3px solid #38BDF8;
+            border-radius: 10px;
+            padding: 0.75rem 0.5rem;
+            text-align: center;
+        }
+        .eta-num {
+            font-size: 1.55rem;
+            font-weight: 700;
+            color: #F8FAFC;
+            line-height: 1.1;
+        }
+        .eta-lbl {
+            font-size: 0.75rem;
+            color: #94A3B8;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            margin-top: 0.25rem;
         }
         [data-testid="stVerticalBlockBorderWrapper"] > div {
             background-color: #1E293B;
@@ -224,6 +253,7 @@ def render_panel_cliente(cliente: dict):
     mis_envios = obtener_envios(id_cliente=cliente["id"])
     en_camino = [e for e in mis_envios if str(e.get("estado_envio", "")).upper() == "EN CAMINO"]
     entregados = [e for e in mis_envios if str(e.get("estado_envio", "")).upper() == "ENTREGADO"]
+
     eta_actual = estimar_eta_ruta(
         None,
         cliente["pais"],
@@ -233,12 +263,14 @@ def render_panel_cliente(cliente: dict):
         cliente["estado"],
         cliente["municipio"],
     )
+    eta_desglose = minutos_a_dhms(eta_actual)
+    eta_texto = eta_desglose["texto"] if eta_desglose else "N/A"
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Mis Envíos Totales", len(mis_envios))
     k2.metric("Paquetes en Camino", len(en_camino))
     k3.metric("Paquetes Entregados", len(entregados))
-    k4.metric("ETA Estimado a tu Zona", f"{eta_actual:.0f} min")
+    k4.metric("ETA Estimado a tu Zona", eta_texto)
 
     st.write("")
     tab1, tab2, tab3 = st.tabs([
@@ -256,15 +288,15 @@ def render_panel_cliente(cliente: dict):
                 filas = []
                 for e in mis_envios:
                     est = str(e.get("estado_envio", "")).upper()
-                    eta_val = float(e.get("eta_estimado_min") or 0)
+                    eta_val = e.get("eta_estimado_min")
+
                     if est == "ENTREGADO":
-                        dur_real = float(e.get("duracion_real_min") or 0)
-                        detalle = f"Entregado en {dur_real:.1f} min"
+                        detalle = f"Entregado en {formatear_dhms(e.get('duracion_real_min'))}"
                     elif est == "EN CAMINO":
                         trans = calcular_minutos_transcurridos(e.get("tiempo_salida"))
                         if trans is not None:
-                            restante = max(0.0, eta_val - trans)
-                            detalle = f"En ruta: {trans:.1f} min (Faltan ~{restante:.1f} min)"
+                            restante = max(0.0, float(eta_val or 0) - trans)
+                            detalle = f"En ruta: {formatear_dhms(trans)} (Faltan ~{formatear_dhms(restante)})"
                         else:
                             detalle = "En ruta"
                     else:
@@ -276,7 +308,7 @@ def render_panel_cliente(cliente: dict):
                         "Origen": f"{e.get('municipio_origen')}, {e.get('estado_origen')}",
                         "Destino": f"{e.get('municipio_destino')}, {e.get('estado_destino')}",
                         "Estado": est,
-                        "ETA Prometido": f"{eta_val:.1f} min",
+                        "ETA Prometido": formatear_dhms(eta_val),
                         "Tiempo Transcurrido / Real": detalle,
                     })
                 st.dataframe(pd.DataFrame(filas), use_container_width=True, hide_index=True)
@@ -291,7 +323,7 @@ def render_panel_cliente(cliente: dict):
                 opciones = {}
                 for e in en_camino:
                     trans = calcular_minutos_transcurridos(e.get("tiempo_salida"))
-                    txt_t = f"{trans:.1f} min en ruta" if trans is not None else "En ruta"
+                    txt_t = f"{formatear_dhms(trans)} en ruta" if trans is not None else "En ruta"
                     opciones[f"Envío #{e['id_envio']} — Unidad #{e['id_vehiculo']} ({txt_t})"] = e["id_envio"]
 
                 seleccion = st.selectbox("Selecciona el paquete que acabas de recibir:", list(opciones.keys()))
@@ -308,15 +340,41 @@ def render_panel_cliente(cliente: dict):
     with tab3:
         with st.container(border=True):
             st.markdown("#### Cálculo de Tiempo Estimado Histórico (Política en Cascada)")
-            c1, c2 = st.columns(2)
+            c1, c2 = st.columns([1, 1.4])
             with c1:
                 st.markdown(f"**País:** {cliente['pais']}")
                 st.markdown(f"**Estado:** {cliente['estado']}")
                 st.markdown(f"**Municipio:** {cliente['municipio']}")
                 st.markdown(f"**Dirección:** {cliente['direccion']}")
             with c2:
-                st.metric("Tiempo Estimado de Entrega (ETA)", f"{eta_actual:.1f} minutos")
-                st.caption("Calculado automáticamente desde el historial de entregas de Supabase (Municipio → Estado → País).")
+                st.markdown("**Tiempo Estimado de Entrega (ETA)**")
+                if eta_desglose:
+                    st.markdown(
+                        f"""
+                        <div class="eta-grid">
+                            <div class="eta-box">
+                                <div class="eta-num">{eta_desglose['dias']}</div>
+                                <div class="eta-lbl">Días</div>
+                            </div>
+                            <div class="eta-box">
+                                <div class="eta-num">{eta_desglose['horas']:02d}</div>
+                                <div class="eta-lbl">Horas</div>
+                            </div>
+                            <div class="eta-box">
+                                <div class="eta-num">{eta_desglose['minutos']:02d}</div>
+                                <div class="eta-lbl">Minutos</div>
+                            </div>
+                            <div class="eta-box">
+                                <div class="eta-num">{eta_desglose['segundos']:02d}</div>
+                                <div class="eta-lbl">Segundos</div>
+                            </div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    st.info("ETA no disponible.")
+                st.caption(f"Formato compacto: `{eta_texto}` • Calculado desde Supabase (Municipio → Estado → País).")
 
 
 # ==============================================================================
@@ -487,7 +545,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
 
                 st.info(
                     f"**Resumen:** {m_orig}, {e_orig} → **{m_dest}, {e_dest}** ({cli_obj.get('direccion', '')}) • "
-                    f"**Distancia:** {distancia_km:.1f} km • **ETA estimado (Supabase):** {eta_prev:.1f} min"
+                    f"**Distancia:** {distancia_km:.1f} km • **ETA estimado (Supabase):** {formatear_dhms(eta_prev)}"
                 )
 
                 if st.button("🚀 Despachar Envío Ahora", type="primary"):

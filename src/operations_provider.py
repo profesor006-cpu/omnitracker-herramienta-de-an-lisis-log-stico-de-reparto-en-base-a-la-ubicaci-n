@@ -6,6 +6,7 @@ import streamlit as st
 from database.databaseOT import (
     get_client,
     norm,
+    minutos_a_dhms,
     listar_paises,
     listar_estados,
     listar_municipios,
@@ -19,6 +20,10 @@ from database.databaseOT import (
     listar_envios,
     actualizar_estado_envio,
 )
+def formatear_dhms(minutos) -> str:
+    """Convierte minutos al formato '0d 00h 00m 00s' usando minutos_a_dhms."""
+    desglose = minutos_a_dhms(minutos)
+    return desglose["texto"] if desglose else "N/A"
 
 TOKEN_OPERADOR = os.getenv("TOKEN_OPERADOR", "SKYTRACK2026")
 UMBRAL_EXTRAVIO_MIN = 180.0
