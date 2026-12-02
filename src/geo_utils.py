@@ -1,5 +1,8 @@
+import json
 import math
 import unicodedata
+from functools import lru_cache
+from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Tuple
 import pandas as pd
 
@@ -67,13 +70,115 @@ def _normalizar_clave(texto: str) -> str:
 _INDICE_ZONAS = {_normalizar_clave(k): v for k, v in COORDENADAS_ZONAS.items()}
 
 
-def obtener_coordenadas(zona: str, estado: str = "") -> Tuple[Optional[float], Optional[float]]:
-    """Busca (lat, lon) por municipio; si no existe, usa las coordenadas del estado como respaldo."""
+# ---------------------------------------------------------------------------
+# COORDENADAS DEL CATÁLOGO DE PAÍSES (mismo origen que database/scripts/cargaPaises.py)
+# ---------------------------------------------------------------------------
+# cargaPaises.py crea los estados y municipios del resto de países a partir de este dataset,
+# que también trae la latitud y longitud de cada uno. Aquí se reutiliza esa misma fuente.
+URL_DATASET_GEO = (
+    "https://raw.githubusercontent.com/dr5hn/"
+    "countries-states-cities-database/master/json/countries%2Bstates%2Bcities.json"
+)
+
+# Mismos países que carga cargaPaises.py (Venezuela usa las coordenadas propias de este archivo)
+PAISES_CATALOGO = {
+    "AG": "ANTIGUA Y BARBUDA", "AR": "ARGENTINA", "BS": "BAHAMAS", "BB": "BARBADOS",
+    "BZ": "BELICE", "BO": "BOLIVIA", "BR": "BRASIL", "CA": "CANADA", "CL": "CHILE",
+    "CO": "COLOMBIA", "CR": "COSTA RICA", "CU": "CUBA", "DM": "DOMINICA", "EC": "ECUADOR",
+    "SV": "EL SALVADOR", "US": "ESTADOS UNIDOS", "GD": "GRANADA", "GT": "GUATEMALA",
+    "GY": "GUYANA", "HT": "HAITI", "HN": "HONDURAS", "JM": "JAMAICA", "MX": "MEXICO",
+    "NI": "NICARAGUA", "PA": "PANAMA", "PY": "PARAGUAY", "PE": "PERU",
+    "DO": "REPUBLICA DOMINICANA", "KN": "SAN CRISTOBAL Y NIEVES",
+    "VC": "SAN VICENTE Y LAS GRANADINAS", "LC": "SANTA LUCIA", "SR": "SURINAM",
+    "TT": "TRINIDAD Y TOBAGO", "UY": "URUGUAY", "KR": "COREA DEL SUR",
+}
+
+# Archivo local donde se guardan las coordenadas la primera vez (luego ya no se descarga nada)
+RUTA_COORDENADAS = Path(__file__).resolve().parent.parent / "data" / "coordenadas_catalogo.json"
+
+
+def _clave_catalogo(texto: str) -> str:
+    """Normaliza igual que cargaPaises.py, para que los nombres coincidan con los de Supabase."""
+    return _normalizar_clave(texto)[:100]
+
+
+def _coord(lat, lon) -> Optional[List[float]]:
+    try:
+        return [round(float(lat), 6), round(float(lon), 6)]
+    except (TypeError, ValueError):
+        return None
+
+
+def generar_coordenadas_catalogo(ruta: Path = RUTA_COORDENADAS) -> dict:
+    """Descarga el dataset de cargaPaises.py y guarda solo las coordenadas de los países del catálogo."""
+    import requests
+
+    resp = requests.get(URL_DATASET_GEO, timeout=180)
+    resp.raise_for_status()
+
+    indice = {}
+    for pais in resp.json():
+        nombre_pais = PAISES_CATALOGO.get(pais.get("iso2"))
+        if not nombre_pais:
+            continue
+
+        nodo_pais = {"_": _coord(pais.get("latitude"), pais.get("longitude")), "estados": {}}
+        for estado in pais.get("states", []):
+            nombre_estado = _clave_catalogo(estado.get("name", ""))
+            if not nombre_estado:
+                continue
+
+            nodo_estado = {"_": _coord(estado.get("latitude"), estado.get("longitude")), "municipios": {}}
+            for ciudad in estado.get("cities", []):
+                nombre_muni = _clave_catalogo(ciudad.get("name", ""))
+                coord_muni = _coord(ciudad.get("latitude"), ciudad.get("longitude"))
+                if nombre_muni and coord_muni:
+                    nodo_estado["municipios"][nombre_muni] = coord_muni
+
+            nodo_pais["estados"][nombre_estado] = nodo_estado
+        indice[nombre_pais] = nodo_pais
+
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text(json.dumps(indice, ensure_ascii=False), encoding="utf-8")
+    return indice
+
+
+@lru_cache(maxsize=1)
+def _indice_coordenadas() -> dict:
+    """Carga las coordenadas desde data/; si el archivo no existe, lo genera una sola vez."""
+    try:
+        if RUTA_COORDENADAS.exists():
+            return json.loads(RUTA_COORDENADAS.read_text(encoding="utf-8"))
+        return generar_coordenadas_catalogo()
+    except Exception:
+        return {}
+
+
+def obtener_coordenadas(zona: str, estado: str = "", pais: str = "") -> Tuple[Optional[float], Optional[float]]:
+    """Busca (lat, lon) de un municipio.
+
+    - Países del catálogo distintos de Venezuela: municipio -> estado -> país, con el dataset del catálogo.
+    - Venezuela (o sin país): catálogo manual de ciudades y, si no, coordenadas del estado.
+    """
     clave_z = _normalizar_clave(zona)
+    clave_e = _normalizar_clave(estado)
+    clave_p = _normalizar_clave(pais)
+
+    if clave_p and clave_p != "VENEZUELA":
+        nodo_pais = _indice_coordenadas().get(clave_p)
+        if nodo_pais:
+            nodo_estado = nodo_pais["estados"].get(clave_e[:100])
+            if nodo_estado:
+                coord = nodo_estado["municipios"].get(clave_z[:100]) or nodo_estado["_"]
+                if coord:
+                    return (coord[0], coord[1])
+            if nodo_pais["_"]:
+                return (nodo_pais["_"][0], nodo_pais["_"][1])
+        return (None, None)
+
     if clave_z in _INDICE_ZONAS:
         return _INDICE_ZONAS[clave_z]
 
-    clave_e = _normalizar_clave(estado)
     if clave_e in COORDENADAS_ESTADOS_VE:
         return COORDENADAS_ESTADOS_VE[clave_e]
 
@@ -158,3 +263,10 @@ def listar_zonas_sin_envios(
 
     zonas_activas = set(df_envios[col_zona].dropna().astype(str).str.strip())
     return [z for z in catalogo if z.strip() not in zonas_activas]
+
+
+if __name__ == "__main__":
+    # Genera (o regenera) data/coordenadas_catalogo.json:  python -m src.geo_utils
+    indice = generar_coordenadas_catalogo()
+    total = sum(len(e["municipios"]) for p in indice.values() for e in p["estados"].values())
+    print(f"Coordenadas guardadas: {len(indice)} países, {total} municipios -> {RUTA_COORDENADAS}")
