@@ -527,8 +527,8 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
                 p_orig, e_orig, m_orig = _selector_ubicacion_supabase("despacho_orig", pais_default=cli_obj.get("nombre_pais") or "VENEZUELA")
 
                 # Calcular distancia estimada Haversine como sugerencia inicial
-                la1, lo1 = obtener_coordenadas(m_orig, e_orig)
-                la2, lo2 = obtener_coordenadas(cli_obj.get("nombre_municipio", ""), cli_obj.get("nombre_estado", ""))
+                la1, lo1 = obtener_coordenadas(m_orig, e_orig, p_orig)
+                la2, lo2 = obtener_coordenadas(cli_obj.get("nombre_municipio", ""), cli_obj.get("nombre_estado", ""), cli_obj.get("nombre_pais", ""))
                 dist_sugerida = calcular_distancia_haversine(la1, lo1, la2, lo2)
                 if dist_sugerida <= 0:
                     dist_sugerida = 10.0
