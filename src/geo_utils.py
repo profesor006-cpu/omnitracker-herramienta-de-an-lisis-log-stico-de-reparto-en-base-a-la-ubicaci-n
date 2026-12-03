@@ -142,23 +142,32 @@ def generar_coordenadas_catalogo(ruta: Path = RUTA_COORDENADAS) -> dict:
     ruta.write_text(json.dumps(indice, ensure_ascii=False), encoding="utf-8")
     return indice
 
+_CACHE_CATALOGO: Optional[dict] = None
 
-@lru_cache(maxsize=1)
+
 def _indice_coordenadas() -> dict:
-    """Carga las coordenadas desde data/; si el archivo no existe, lo genera una sola vez."""
+    """Carga las coordenadas desde data/; solo guarda en memoria si cargó correctamente."""
+    global _CACHE_CATALOGO
+    if _CACHE_CATALOGO is not None:
+        return _CACHE_CATALOGO
     try:
         if RUTA_COORDENADAS.exists():
-            return json.loads(RUTA_COORDENADAS.read_text(encoding="utf-8"))
-        return generar_coordenadas_catalogo()
+            datos = json.loads(RUTA_COORDENADAS.read_text(encoding="utf-8"))
+        else:
+            datos = generar_coordenadas_catalogo()
+        if datos:
+            _CACHE_CATALOGO = datos
+            return datos
     except Exception:
-        return {}
+        pass
+    return {}
 
 
 def obtener_coordenadas(zona: str, estado: str = "", pais: str = "") -> Tuple[Optional[float], Optional[float]]:
     """Busca (lat, lon) de un municipio.
 
-    - Países del catálogo distintos de Venezuela: municipio -> estado -> país, con el dataset del catálogo.
-    - Venezuela (o sin país): catálogo manual de ciudades y, si no, coordenadas del estado.
+    - Países del catálogo distintos de Venezuela: municipio -> estado -> país.
+    - Venezuela (o respaldo): catálogo manual de ciudades y coordenadas por estado.
     """
     clave_z = _normalizar_clave(zona)
     clave_e = _normalizar_clave(estado)
@@ -174,6 +183,8 @@ def obtener_coordenadas(zona: str, estado: str = "", pais: str = "") -> Tuple[Op
                     return (coord[0], coord[1])
             if nodo_pais["_"]:
                 return (nodo_pais["_"][0], nodo_pais["_"][1])
+        if clave_z in _INDICE_ZONAS:
+            return _INDICE_ZONAS[clave_z]
         return (None, None)
 
     if clave_z in _INDICE_ZONAS:

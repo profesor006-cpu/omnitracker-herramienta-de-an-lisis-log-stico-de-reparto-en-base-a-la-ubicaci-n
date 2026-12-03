@@ -1,0 +1,3486 @@
+
+
+=== .streamlit\config.toml ===
+[theme]
+base = "dark"
+primaryColor = "#38BDF8"
+backgroundColor = "#0F172A"
+secondaryBackgroundColor = "#1E293B"
+textColor = "#F1F5F9"
+font = "sans serif"
+
+=== app.py ===
+import time
+import pandas as pd
+import streamlit as st
+from streamlit_folium import st_folium
+
+from src.data_provider import (
+    get_metricas_zonas,
+    get_patrones_horarios,
+    get_tiempos_logisticos,
+    get_resumen_fuentes,
+    limpiar_cache_analitica,
+)
+from src.maps import crear_heatmap_folium, crear_mapa_retrasos_plotly
+from src.charts import (
+    plot_ranking_zonas,
+    plot_matriz_horarios,
+    plot_preparacion_vs_transporte,
+    plot_eta_vs_real,
+)
+from src.geo_utils import obtener_coordenadas, calcular_distancia_haversine
+from src.operations_provider import (
+    ESTADOS_VEHICULO,
+    TIPOS_VEHICULO,
+    UMBRAL_EXTRAVIO_MIN,
+    minutos_a_dhms,
+    formatear_dhms,
+    obtener_paises,
+    obtener_estados,
+    obtener_municipios,
+    autenticar_usuario,
+    registrar_cliente,
+    registrar_operador,
+    listar_clientes,
+    obtener_flota,
+    agregar_vehiculo,
+    actualizar_estado_vehiculo,
+    obtener_envios,
+    estimar_eta_ruta,
+    despachar_envio,
+    confirmar_recepcion_cliente,
+    confirmar_retorno_base,
+    verificar_extraviados,
+    obtener_promedios_eta_historicos,
+    calcular_minutos_transcurridos,
+)
+
+st.set_page_config(
+    page_title="Omnitracker | Grupo Sharkode",
+    page_icon="📦",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+st.markdown(
+    """
+    <style>
+        .block-container {
+            padding-top: 1.4rem;
+            padding-bottom: 2rem;
+        }
+        .hero-banner {
+            background: linear-gradient(135deg, #1E293B 0%, #0F2942 55%, #164E63 100%);
+            border: 1px solid rgba(56, 189, 248, 0.28);
+            padding: 1.4rem 1.8rem;
+            border-radius: 12px;
+            color: #F8FAFC;
+            margin-bottom: 1.2rem;
+            box-shadow: 0 8px 24px rgba(2, 6, 23, 0.35);
+        }
+        .hero-badge {
+            display: inline-block;
+            background: rgba(56, 189, 248, 0.16);
+            color: #7DD3FC;
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            padding: 0.2rem 0.7rem;
+            border-radius: 999px;
+            font-size: 0.75rem;
+            font-weight: 600;
+            letter-spacing: 0.04em;
+            margin-bottom: 0.5rem;
+        }
+        .hero-title {
+            font-size: 1.7rem;
+            font-weight: 700;
+            margin: 0;
+            line-height: 1.2;
+            color: #F8FAFC;
+        }
+        .hero-subtitle {
+            font-size: 0.92rem;
+            color: #CBD5E1;
+            margin-top: 0.35rem;
+            margin-bottom: 0;
+        }
+        [data-testid="stMetric"] {
+            background-color: #1E293B;
+            border: 1px solid #334155;
+            border-left: 4px solid #38BDF8;
+            border-radius: 10px;
+            padding: 0.9rem 1.1rem;
+            box-shadow: 0 4px 12px rgba(2, 6, 23, 0.25);
+        }
+        [data-testid="stMetricLabel"] {
+            font-size: 0.84rem;
+            color: #94A3B8;
+            font-weight: 600;
+        }
+        [data-testid="stMetricValue"] {
+            font-size: clamp(1.1rem, 1.45vw, 1.45rem);
+            color: #F8FAFC;
+            font-weight: 700;
+        }
+        .eta-grid {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 0.75rem;
+            margin-top: 0.4rem;
+        }
+        .eta-box {
+            background-color: #0F172A;
+            border: 1px solid #334155;
+            border-top: 3px solid #38BDF8;
+            border-radius: 10px;
+            padding: 0.75rem 0.5rem;
+            text-align: center;
+        }
+        .eta-num {
+            font-size: 1.55rem;
+            font-weight: 700;
+            color: #F8FAFC;
+            line-height: 1.1;
+        }
+        .eta-lbl {
+            font-size: 0.75rem;
+            color: #94A3B8;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            margin-top: 0.25rem;
+        }
+        [data-testid="stVerticalBlockBorderWrapper"] > div {
+            background-color: #1E293B;
+            border-color: #334155 !important;
+            border-radius: 12px;
+        }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
+
+def render_banner(subtitulo: str, badge: str = "GRUPO SHARKODE • PLATAFORMA LOGÍSTICA"):
+    st.markdown(
+        f"""
+        <div class="hero-banner">
+            <div class="hero-badge">{badge}</div>
+            <h1 class="hero-title">Omnitracker — Gestión y Analítica de Reparto</h1>
+            <p class="hero-subtitle">{subtitulo}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _selector_ubicacion_supabase(prefijo: str, pais_default: str = "VENEZUELA"):
+    """Renderiza selectores dependientes País -> Estado -> Municipio desde Supabase."""
+    paises = obtener_paises()
+    if not paises:
+        st.warning("No se pudo cargar el catálogo de países desde Supabase. Verifica tu archivo .env.")
+        return "", "", ""
+
+    idx_pais = paises.index(pais_default) if pais_default in paises else 0
+    c1, c2, c3 = st.columns(3)
+    pais_sel = c1.selectbox("País", paises, index=idx_pais, key=f"{prefijo}_pais")
+    estados = obtener_estados(pais_sel)
+    edo_sel = c2.selectbox("Estado", estados, key=f"{prefijo}_edo") if estados else ""
+    municipios = obtener_municipios(pais_sel, edo_sel) if edo_sel else []
+    muni_sel = c3.selectbox("Municipio", municipios, key=f"{prefijo}_muni") if municipios else ""
+    return pais_sel, edo_sel, muni_sel
+
+
+# ==============================================================================
+# VISTA 1: ACCESO Y REGISTRO (SUPABASE)
+# ==============================================================================
+def render_login_registro():
+    render_banner("Control operativo en tiempo real conectado a Supabase SQL y analítica comparada (Olist & DataCo)")
+
+    _, col_centro, _ = st.columns([0.8, 2.0, 0.8])
+    with col_centro:
+        with st.container(border=True):
+            tab_login, tab_reg = st.tabs(["🔐 Iniciar Sesión", "📝 Registrar Nueva Cuenta"])
+
+            with tab_login:
+                rol_login = st.radio("Tipo de cuenta:", ["Cliente", "Operador"], horizontal=True, key="rol_login")
+                with st.form("form_login"):
+                    placeholder_id = "CLI-001" if rol_login == "Cliente" else "OPE-001"
+                    user_id = st.text_input("ID de Usuario", placeholder=placeholder_id)
+                    contrasena = st.text_input("Contraseña", type="password", placeholder="••••")
+                    token = ""
+                    if rol_login == "Operador":
+                        token = st.text_input("Token de Seguridad Empresarial", type="password", placeholder="SKYTRACK2026")
+
+                    if st.form_submit_button("Ingresar al Sistema", type="primary", use_container_width=True):
+                        ok, msg, usuario = autenticar_usuario(rol_login, user_id, contrasena, token)
+                        if ok:
+                            st.session_state["usuario_actual"] = usuario
+                            st.success(msg)
+                            st.rerun()
+                        else:
+                            st.error(msg)
+
+            with tab_reg:
+                rol_reg = st.radio("Cuenta a registrar:", ["Cliente", "Operador"], horizontal=True, key="rol_reg")
+                if rol_reg == "Cliente":
+                    c1, c2 = st.columns(2)
+                    new_id = c1.text_input("Nuevo ID de Cliente", placeholder="CLI-003", key="reg_cli_id")
+                    new_nombre = c2.text_input("Nombre Completo", placeholder="Ej. Luis Ramírez", key="reg_cli_nom")
+                    new_pass = st.text_input("Contraseña", type="password", key="reg_cli_pass")
+
+                    pais_sel, edo_sel, muni_sel = _selector_ubicacion_supabase("reg_cli")
+                    direccion = st.text_input("Dirección Exacta", placeholder="Av. Principal, Edif. Sol, Piso 2", key="reg_cli_dir")
+
+                    if st.button("Crear Cuenta de Cliente", type="primary", use_container_width=True):
+                        ok, msg = registrar_cliente(new_id, new_nombre, new_pass, pais_sel, edo_sel, muni_sel, direccion)
+                        if ok:
+                            st.success(msg)
+                        else:
+                            st.error(msg)
+                else:
+                    with st.form("form_reg_operador"):
+                        token_op = st.text_input("Token de Seguridad Empresarial", type="password", placeholder="SKYTRACK2026")
+                        c1, c2 = st.columns(2)
+                        new_op_id = c1.text_input("Nuevo ID de Operador", placeholder="OPE-001")
+                        new_op_nom = c2.text_input("Nombre del Operador")
+                        new_op_pass = st.text_input("Contraseña", type="password")
+
+                        if st.form_submit_button("Crear Cuenta de Operador", type="primary", use_container_width=True):
+                            ok, msg = registrar_operador(new_op_id, new_op_nom, new_op_pass, token_op)
+                            if ok:
+                                st.success(msg)
+                            else:
+                                st.error(msg)
+
+
+# ==============================================================================
+# VISTA 2: PANEL DEL CLIENTE (SUPABASE EN VIVO)
+# ==============================================================================
+def render_panel_cliente(cliente: dict):
+    render_banner(
+        f"Bienvenido/a, {cliente['nombre']} • Zona registrada: {cliente['municipio']}, {cliente['estado']} ({cliente['pais']})",
+        badge=f"PORTAL CLIENTE • {cliente['id']}",
+    )
+
+    mis_envios = obtener_envios(id_cliente=cliente["id"])
+    en_camino = [e for e in mis_envios if str(e.get("estado_envio", "")).upper() == "EN CAMINO"]
+    entregados = [e for e in mis_envios if str(e.get("estado_envio", "")).upper() == "ENTREGADO"]
+
+    eta_actual = estimar_eta_ruta(
+        None,
+        cliente["pais"],
+        cliente["estado"],
+        cliente["municipio"],
+        cliente["pais"],
+        cliente["estado"],
+        cliente["municipio"],
+    )
+    eta_desglose = minutos_a_dhms(eta_actual)
+    eta_texto = eta_desglose["texto"] if eta_desglose else "N/A"
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Mis Envíos Totales", len(mis_envios))
+    k2.metric("Paquetes en Camino", len(en_camino))
+    k3.metric("Paquetes Entregados", len(entregados))
+    k4.metric("ETA Estimado a tu Zona", eta_texto)
+
+    st.write("")
+    tab1, tab2, tab3 = st.tabs([
+        "📦 Estado de Mis Envíos",
+        "📬 Confirmar 'Recibí mi Paquete'",
+        "⏱️ Estimación Inteligente (ETA)",
+    ])
+
+    with tab1:
+        with st.container(border=True):
+            st.markdown("#### Historial y Seguimiento en Tiempo Real")
+            if not mis_envios:
+                st.info("Aún no tienes envíos registrados a tu nombre.")
+            else:
+                filas = []
+                for e in mis_envios:
+                    est = str(e.get("estado_envio", "")).upper()
+                    eta_val = e.get("eta_estimado_min")
+
+                    if est == "ENTREGADO":
+                        detalle = f"Entregado en {formatear_dhms(e.get('duracion_real_min'))}"
+                    elif est == "EN CAMINO":
+                        trans = calcular_minutos_transcurridos(e.get("tiempo_salida"))
+                        if trans is not None:
+                            restante = max(0.0, float(eta_val or 0) - trans)
+                            detalle = f"En ruta: {formatear_dhms(trans)} (Faltan ~{formatear_dhms(restante)})"
+                        else:
+                            detalle = "En ruta"
+                    else:
+                        detalle = est
+
+                    filas.append({
+                        "ID Envío": e["id_envio"],
+                        "Unidad #": e["id_vehiculo"],
+                        "Origen": f"{e.get('municipio_origen')}, {e.get('estado_origen')}",
+                        "Destino": f"{e.get('municipio_destino')}, {e.get('estado_destino')}",
+                        "Estado": est,
+                        "ETA Prometido": formatear_dhms(eta_val),
+                        "Tiempo Transcurrido / Real": detalle,
+                    })
+                st.dataframe(pd.DataFrame(filas), use_container_width=True, hide_index=True)
+
+    with tab2:
+        with st.container(border=True):
+            st.markdown("#### Confirmar Recepción de Envío Activo")
+            st.caption("Al confirmar la recepción, Supabase registra la hora exacta, calcula la duración real y pasa la unidad a RETORNANDO.")
+            if not en_camino:
+                st.info("No tienes ningún paquete 'EN CAMINO' pendiente por confirmar.")
+            else:
+                opciones = {}
+                for e in en_camino:
+                    trans = calcular_minutos_transcurridos(e.get("tiempo_salida"))
+                    txt_t = f"{formatear_dhms(trans)} en ruta" if trans is not None else "En ruta"
+                    opciones[f"Envío #{e['id_envio']} — Unidad #{e['id_vehiculo']} ({txt_t})"] = e["id_envio"]
+
+                seleccion = st.selectbox("Selecciona el paquete que acabas de recibir:", list(opciones.keys()))
+                if st.button("✅ Confirmar 'Recibí mi Paquete'", type="primary"):
+                    ok, msg = confirmar_recepcion_cliente(opciones[seleccion])
+                    if ok:
+                        limpiar_cache_analitica()
+                        st.success(msg)
+                        time.sleep(0.8)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
+    with tab3:
+        with st.container(border=True):
+            st.markdown("#### Cálculo de Tiempo Estimado Histórico (Política en Cascada)")
+            c1, c2 = st.columns([1, 1.4])
+            with c1:
+                st.markdown(f"**País:** {cliente['pais']}")
+                st.markdown(f"**Estado:** {cliente['estado']}")
+                st.markdown(f"**Municipio:** {cliente['municipio']}")
+                st.markdown(f"**Dirección:** {cliente['direccion']}")
+            with c2:
+                st.markdown("**Tiempo Estimado de Entrega (ETA)**")
+                if eta_desglose:
+                    st.markdown(
+                        f"""
+                        <div class="eta-grid">
+                            <div class="eta-box">
+                                <div class="eta-num">{eta_desglose['dias']}</div>
+                                <div class="eta-lbl">Días</div>
+                            </div>
+                            <div class="eta-box">
+                                <div class="eta-num">{eta_desglose['horas']:02d}</div>
+                                <div class="eta-lbl">Horas</div>
+                            </div>
+                            <div class="eta-box">
+                                <div class="eta-num">{eta_desglose['minutos']:02d}</div>
+                                <div class="eta-lbl">Minutos</div>
+                            </div>
+                            <div class="eta-box">
+                                <div class="eta-num">{eta_desglose['segundos']:02d}</div>
+                                <div class="eta-lbl">Segundos</div>
+                            </div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                else:
+                    st.info("ETA no disponible.")
+                st.caption(f"Formato compacto: `{eta_texto}` • Calculado desde Supabase (Municipio → Estado → País).")
+
+
+# ==============================================================================
+# VISTA 3: PANEL DE OPERADOR / ADMIN (ANALÍTICA REAL + OPERACIONES SUPABASE)
+# ==============================================================================
+def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
+    render_banner(
+        f"Operador activo: {operador['nombre']} • Control de flota en Supabase y analítica comparada",
+        badge=f"PANEL ADMINISTRADOR • {operador['id']}",
+    )
+
+    df_zonas = get_metricas_zonas()
+    df_horarios = get_patrones_horarios()
+    df_tiempos = get_tiempos_logisticos()
+
+    if not df_zonas.empty and fuente_sel != "Todas":
+        df_zonas = df_zonas[df_zonas["fuente"] == fuente_sel]
+    if not df_horarios.empty and fuente_sel != "Todas":
+        df_horarios = df_horarios[df_horarios["fuente"] == fuente_sel]
+    if not df_tiempos.empty and fuente_sel != "Todas":
+        df_tiempos = df_tiempos[df_tiempos["fuente"] == fuente_sel]
+    if not df_zonas.empty and pais_sel != "Todos":
+        df_zonas = df_zonas[df_zonas["pais"] == pais_sel]
+
+    flota = obtener_flota()
+    unidades_disp = sum(1 for v in flota if str(v.get("estadooperativo", "")).upper() == "DISPONIBLE")
+
+    total_env_kpi = int(df_zonas["total_envios"].sum()) if not df_zonas.empty else 0
+    zonas_cero_kpi = int((df_zonas["total_envios"] == 0).sum()) if not df_zonas.empty else 0
+    ratio_kpi = float(df_zonas["ratio_tiempo_dist_h_km"].mean()) if not df_zonas.empty else 0.0
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Volumen Total Analizado", f"{total_env_kpi:,}")
+    k2.metric("Zonas sin Cobertura (0)", f"{zonas_cero_kpi} zonas")
+    k3.metric("Ratio Tiempo / Distancia", f"{ratio_kpi:.3f} h/km")
+    k4.metric("Unidades Disponibles (SQL)", f"{unidades_disp} / {len(flota)}")
+
+    st.write("")
+    tab_bi, tab_despacho, tab_flota, tab_clientes, tab_hist = st.tabs([
+        "📊 Analítica y Mapas (7 Preguntas)",
+        "📦 Despachar Envío",
+        "🚁 Flota en Tiempo Real y Alertas",
+        "👥 Gestión de Clientes",
+        "🗂️ Historial y Promedios ETA",
+    ])
+
+    # --- PESTAÑA 1: DASHBOARD ANALÍTICO OMNITRACKER ---
+    with tab_bi:
+        if df_zonas.empty:
+            st.info(
+                "Aún no hay envíos ENTREGADOS en Supabase ni archivos CSV de Olist/DataCo en la carpeta `data/`. "
+                "Completa una entrega en SkyTrack o coloca los CSV de Kaggle en `data/` y pulsa **Actualizar Datos** en la barra lateral."
+            )
+
+        sub1, sub2, sub3 = st.tabs([
+            "📍 Cobertura y Mapas de Calor (P1, P2, P3, P5)",
+            "🕒 Horarios y Días Pico (P4)",
+            "⏱️ Preparación, Transporte y Desviación ETA (P5, P6, P7)",
+        ])
+
+        with sub1:
+            with st.container(border=True):
+                c_head, c_ctrl = st.columns([1.2, 1.8])
+                with c_head:
+                    st.markdown("#### Mapa de Calor Operativo")
+                    st.caption("Cian: zonas activas • Gris: zonas de referencia con 0 envíos.")
+                with c_ctrl:
+                    metrica_mapa = st.radio(
+                        "Indicador de intensidad del mapa:",
+                        options=["total_envios", "ratio_tiempo_dist_h_km", "pct_retraso"],
+                        format_func=lambda x: {
+                            "total_envios": "Volumen de envíos (P1 / P2)",
+                            "ratio_tiempo_dist_h_km": "Ratio tiempo / distancia (P3)",
+                            "pct_retraso": "Porcentaje de retrasos (P5)",
+                        }[x],
+                        horizontal=True,
+                    )
+
+                col_mapa, col_rank = st.columns([1.25, 1])
+                with col_mapa:
+                    st_folium(crear_heatmap_folium(df_zonas, metrica_mapa), use_container_width=True, height=430)
+                with col_rank:
+                    st.pyplot(plot_ranking_zonas(df_zonas), use_container_width=True)
+
+            with st.container(border=True):
+                st.markdown("#### Impacto de Retrasos y Volumen por Ubicación (P5)")
+                st.plotly_chart(crear_mapa_retrasos_plotly(df_zonas), use_container_width=True)
+
+            with st.container(border=True):
+                st.markdown("#### Detalle Tabular por Municipio y Región")
+                if not df_zonas.empty:
+                    st.dataframe(
+                        df_zonas[["fuente", "pais", "estado", "municipio", "total_envios", "distancia_prom_km", "ratio_tiempo_dist_h_km", "pct_retraso"]],
+                        use_container_width=True,
+                        hide_index=True,
+                        column_config={
+                            "total_envios": st.column_config.NumberColumn("Envíos", format="%d"),
+                            "distancia_prom_km": st.column_config.NumberColumn("Dist. Prom.", format="%.1f km"),
+                            "ratio_tiempo_dist_h_km": st.column_config.NumberColumn("Ratio (h/km)", format="%.3f"),
+                            "pct_retraso": st.column_config.ProgressColumn("% Retraso", format="%.1f%%", min_value=0, max_value=100),
+                        },
+                    )
+                else:
+                    st.caption("Sin registros tabulares para los filtros actuales.")
+
+        with sub2:
+            with st.container(border=True):
+                st.markdown("#### Demanda Logística por Día y Franja Horaria (P4)")
+                st.pyplot(plot_matriz_horarios(df_horarios), use_container_width=True)
+
+        with sub3:
+            col_a, col_b = st.columns(2)
+            with col_a:
+                with st.container(border=True):
+                    st.markdown("#### Ciclo Interno vs. Tránsito (P6)")
+                    st.pyplot(plot_preparacion_vs_transporte(df_tiempos), use_container_width=True)
+            with col_b:
+                with st.container(border=True):
+                    st.markdown("#### Precisión de Promesa de Entrega (P5 y P7)")
+                    st.pyplot(plot_eta_vs_real(df_tiempos), use_container_width=True)
+
+    # --- PESTAÑA 2: DESPACHAR NUEVO ENVÍO (CON ORIGEN Y DISTANCIA PARA SUPABASE) ---
+    with tab_despacho:
+        with st.container(border=True):
+            st.markdown("#### Asignación y Despacho de Envío en Tiempo Real")
+            disp = [v for v in flota if str(v.get("estadooperativo", "")).upper() == "DISPONIBLE"]
+            clientes = listar_clientes()
+
+            if not disp:
+                st.warning("No hay unidades en estado DISPONIBLE. Registra una unidad o actualiza su estado en la pestaña 'Flota'.")
+            elif not clientes:
+                st.warning("No hay clientes registrados en Supabase. Crea uno en la pestaña 'Gestión de Clientes'.")
+            else:
+                col_f1, col_f2 = st.columns(2)
+                opciones_cli = {
+                    f"{c['id_usuario']} — {c['nombre']} ({c.get('nombre_municipio')}, {c.get('nombre_estado')})": c
+                    for c in clientes
+                }
+                opciones_veh = {
+                    f"#{v['id_vehiculo']} [{v['placa']}] — {v['tipo_vehiculo']} ({v['modelo']})": v
+                    for v in disp
+                }
+
+                cli_sel_label = col_f1.selectbox("Cliente Destinatario", list(opciones_cli.keys()))
+                veh_sel_label = col_f2.selectbox("Unidad / Vehículo Disponible", list(opciones_veh.keys()))
+                cli_obj = opciones_cli[cli_sel_label]
+                veh_obj = opciones_veh[veh_sel_label]
+
+                st.markdown("**Punto de Origen del Despacho**")
+                p_orig, e_orig, m_orig = _selector_ubicacion_supabase("despacho_orig", pais_default=cli_obj.get("nombre_pais") or "VENEZUELA")
+
+                # Calcular distancia estimada Haversine como sugerencia inicial
+                la1, lo1 = obtener_coordenadas(m_orig, e_orig, p_orig)
+                la2, lo2 = obtener_coordenadas(cli_obj.get("nombre_municipio", ""), cli_obj.get("nombre_estado", ""), cli_obj.get("nombre_pais", ""))
+                dist_sugerida = calcular_distancia_haversine(la1, lo1, la2, lo2)
+                if dist_sugerida <= 0:
+                    dist_sugerida = 10.0
+
+                distancia_km = st.number_input("Distancia estimada de ruta (km)", min_value=0.1, value=float(dist_sugerida), step=0.5)
+
+                p_dest = cli_obj.get("nombre_pais") or "VENEZUELA"
+                e_dest = cli_obj.get("nombre_estado") or ""
+                m_dest = cli_obj.get("nombre_municipio") or ""
+
+                eta_prev = estimar_eta_ruta(
+                    veh_obj["id_vehiculo"], p_orig, e_orig, m_orig, p_dest, e_dest, m_dest
+                )
+
+                st.info(
+                    f"**Resumen:** {m_orig}, {e_orig} → **{m_dest}, {e_dest}** ({cli_obj.get('direccion', '')}) • "
+                    f"**Distancia:** {distancia_km:.1f} km • **ETA estimado (Supabase):** {formatear_dhms(eta_prev)}"
+                )
+
+                if st.button("🚀 Despachar Envío Ahora", type="primary"):
+                    ok, msg = despachar_envio(
+                        id_cliente=cli_obj["id_usuario"],
+                        id_vehiculo=veh_obj["id_vehiculo"],
+                        pais_orig=p_orig,
+                        edo_orig=e_orig,
+                        muni_orig=m_orig,
+                        pais_dest=p_dest,
+                        edo_dest=e_dest,
+                        muni_dest=m_dest,
+                        distancia_km=distancia_km,
+                    )
+                    if ok:
+                        st.success(msg)
+                        time.sleep(0.8)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
+    # --- PESTAÑA 3: FLOTA EN TIEMPO REAL, EDICIÓN DE ESTADOS Y ALTA DE UNIDADES ---
+    with tab_flota:
+        with st.container(border=True):
+            c_t, c_b1, c_b2 = st.columns([2, 1.15, 1.15])
+            with c_t:
+                st.markdown("#### Monitor y Edición de Unidades Activas (Supabase)")
+                st.caption("Haz clic sobre cualquier celda en **Estado Operativo** para modificar el estado y guarda los cambios.")
+
+            if c_b1.button("🛬 Recibir Retornando en Base", use_container_width=True):
+                cant, msg = confirmar_retorno_base()
+                if cant > 0:
+                    st.success(msg)
+                    time.sleep(0.7)
+                    st.rerun()
+                else:
+                    st.info(msg)
+
+            if c_b2.button("🚨 Verificar Extravíos", use_container_width=True):
+                alertas = verificar_extraviados(UMBRAL_EXTRAVIO_MIN)
+                if alertas:
+                    for a in alertas:
+                        st.error(a)
+                    time.sleep(1.2)
+                    st.rerun()
+                else:
+                    st.success(f"Toda la flota opera dentro del límite seguro ({UMBRAL_EXTRAVIO_MIN:.0f} min).")
+
+            envios_activos = obtener_envios(estado_envio="EN CAMINO")
+            mapa_env_por_veh = {e["id_vehiculo"]: e for e in envios_activos}
+
+            if not flota:
+                st.info("Aún no hay vehículos registrados en la tabla `vehiculos` de Supabase.")
+            else:
+                filas_flota = []
+                for v in flota:
+                    env_act = mapa_env_por_veh.get(v["id_vehiculo"])
+                    t_ruta = "N/A"
+                    env_id_str = "Ninguno"
+                    if env_act:
+                        env_id_str = f"ENV-{env_act['id_envio']}"
+                        trans = calcular_minutos_transcurridos(env_act.get("tiempo_salida"))
+                        if trans is not None:
+                            t_ruta = f"{trans:.1f} min"
+
+                    est_actual = str(v.get("estadooperativo", "DISPONIBLE")).upper()
+                    filas_flota.append({
+                        "ID": int(v["id_vehiculo"]),
+                        "Placa": v["placa"],
+                        "Tipo": v["tipo_vehiculo"],
+                        "Modelo": v["modelo"],
+                        "Estado Operativo": est_actual,
+                        "Envío Activo": env_id_str,
+                        "Tiempo en Ruta": t_ruta,
+                    })
+
+                df_flota = pd.DataFrame(filas_flota).reset_index(drop=True)
+                df_flota_editado = st.data_editor(
+                    df_flota,
+                    use_container_width=True,
+                    hide_index=True,
+                    key="editor_flota_unidades",
+                    disabled=["ID", "Placa", "Tipo", "Modelo", "Envío Activo", "Tiempo en Ruta"],
+                    column_config={
+                        "Estado Operativo": st.column_config.SelectboxColumn(
+                            "Estado Operativo (Editable)",
+                            options=ESTADOS_VEHICULO,
+                            required=True,
+                        )
+                    },
+                )
+
+                cambios = df_flota["Estado Operativo"] != df_flota_editado["Estado Operativo"]
+                if st.button("💾 Guardar Cambios de Estado", type="primary", disabled=not cambios.any()):
+                    actualizados = 0
+                    for idx in df_flota_editado[cambios].index:
+                        uid = int(df_flota_editado.loc[idx, "ID"])
+                        nuevo_est = df_flota_editado.loc[idx, "Estado Operativo"]
+                        ok, msg = actualizar_estado_vehiculo(uid, nuevo_est)
+                        if ok:
+                            actualizados += 1
+                        else:
+                            st.error(msg)
+                    if actualizados > 0:
+                        st.success(f"Se actualizaron {actualizados} unidad(es) en Supabase.")
+                        time.sleep(0.7)
+                        st.rerun()
+
+        with st.container(border=True):
+            st.markdown("#### ➕ Agregar Nueva Unidad a la Flota")
+            st.caption("El ID numérico lo asigna automáticamente PostgreSQL/Supabase al guardar.")
+            with st.form("form_agregar_unidad", clear_on_submit=True):
+                u1, u2, u3, u4 = st.columns([1.2, 1.0, 1.6, 1.1])
+                nueva_placa = u1.text_input("Placa / Matrícula", placeholder="DRN-500E")
+                nuevo_tipo = u2.selectbox("Tipo de Vehículo", TIPOS_VEHICULO)
+                nuevo_modelo = u3.text_input("Modelo", placeholder="Ej. DJI Matrice 30T")
+                nuevo_estado_ini = u4.selectbox("Estado Inicial", ["DISPONIBLE", "MANTENIMIENTO"])
+
+                if st.form_submit_button("Registrar Nueva Unidad", type="primary"):
+                    ok, msg = agregar_vehiculo(nueva_placa, nuevo_tipo, nuevo_modelo, nuevo_estado_ini)
+                    if ok:
+                        st.success(msg)
+                        time.sleep(0.7)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
+    # --- PESTAÑA 4: GESTIÓN DE CLIENTES (SUPABASE) ---
+    with tab_clientes:
+        col_cli_form, col_cli_lista = st.columns([1.15, 1.35])
+
+        with col_cli_form:
+            with st.container(border=True):
+                st.markdown("#### ➕ Añadir Nuevo Cliente")
+                st.caption("Se guarda directamente en la tabla `usuarios` de Supabase validando la ubicación.")
+
+                c_id, c_nom = st.columns(2)
+                cli_new_id = c_id.text_input("ID de Cliente", placeholder="CLI-003", key="admin_cli_id")
+                cli_new_nom = c_nom.text_input("Nombre Completo / Empresa", placeholder="Ej. Ana Martínez", key="admin_cli_nom")
+                cli_new_pass = st.text_input("Contraseña de Acceso", value="1234", type="password", key="admin_cli_pass")
+
+                cli_pais, cli_edo, cli_muni = _selector_ubicacion_supabase("admin_cli")
+                cli_dir = st.text_input("Dirección Exacta", placeholder="Av. Libertador, Torre B, Piso 3", key="admin_cli_dir")
+
+                if st.button("Registrar Cliente", type="primary", use_container_width=True):
+                    ok, msg = registrar_cliente(cli_new_id, cli_new_nom, cli_new_pass, cli_pais, cli_edo, cli_muni, cli_dir)
+                    if ok:
+                        st.success(msg)
+                        time.sleep(0.7)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+
+        with col_cli_lista:
+            with st.container(border=True):
+                st.markdown("#### 📋 Directorio de Clientes Registrados (Supabase)")
+                lista_clientes = listar_clientes()
+                if not lista_clientes:
+                    st.info("No hay clientes registrados en Supabase todavía.")
+                else:
+                    df_clientes = pd.DataFrame(lista_clientes).rename(
+                        columns={
+                            "id_usuario": "ID",
+                            "nombre": "Nombre",
+                            "nombre_pais": "País",
+                            "nombre_estado": "Estado",
+                            "nombre_municipio": "Municipio",
+                            "direccion": "Dirección Exacta",
+                        }
+                    )
+                    st.dataframe(df_clientes, use_container_width=True, hide_index=True)
+
+    # --- PESTAÑA 5: HISTORIAL Y PROMEDIOS ETA (SUPABASE) ---
+    with tab_hist:
+        with st.container(border=True):
+            st.markdown("#### Bitácora de Envíos SkyTrack (Supabase)")
+            todos_env = obtener_envios()
+            if todos_env:
+                cols_mostrar = [
+                    "id_envio",
+                    "id_cliente",
+                    "id_vehiculo",
+                    "estado_origen",
+                    "estado_destino",
+                    "municipio_destino",
+                    "distancia",
+                    "estado_envio",
+                    "eta_estimado_min",
+                    "duracion_real_min",
+                ]
+                df_env = pd.DataFrame(todos_env)
+                cols_ok = [c for c in cols_mostrar if c in df_env.columns]
+                st.dataframe(df_env[cols_ok], use_container_width=True, hide_index=True)
+            else:
+                st.info("No hay envíos registrados en Supabase.")
+
+        df_edos, df_munis = obtener_promedios_eta_historicos()
+        col_h1, col_h2 = st.columns(2)
+        with col_h1:
+            with st.container(border=True):
+                st.markdown("#### Promedios ETA por Estado (Entregados)")
+                if not df_edos.empty:
+                    st.dataframe(df_edos, use_container_width=True, hide_index=True)
+                else:
+                    st.caption("Sin entregas finalizadas aún.")
+
+        with col_h2:
+            with st.container(border=True):
+                st.markdown("#### Promedios ETA por Municipio (Entregados)")
+                if not df_munis.empty:
+                    st.dataframe(df_munis, use_container_width=True, hide_index=True)
+                else:
+                    st.caption("Sin entregas finalizadas aún.")
+
+
+# ==============================================================================
+# CONTROLADOR PRINCIPAL
+# ==============================================================================
+usuario_actual = st.session_state.get("usuario_actual")
+
+if not usuario_actual:
+    render_login_registro()
+else:
+    with st.sidebar:
+        st.markdown(f"### 👤 {usuario_actual['nombre']}")
+        st.caption(f"Rol: **{usuario_actual['rol']}** • ID: `{usuario_actual['id']}`")
+        if st.button("🚪 Cerrar Sesión", use_container_width=True):
+            del st.session_state["usuario_actual"]
+            st.rerun()
+
+        st.divider()
+        if usuario_actual["rol"] == "Operador":
+            st.markdown("### Filtros Analíticos")
+            if st.button("🔄 Actualizar Datos", use_container_width=True):
+                limpiar_cache_analitica()
+                st.rerun()
+
+            df_z_ref = get_metricas_zonas()
+            fuentes_disp = ["Todas"] + (sorted(df_z_ref["fuente"].unique().tolist()) if not df_z_ref.empty else [])
+            paises_disp = ["Todos"] + (sorted(df_z_ref["pais"].unique().tolist()) if not df_z_ref.empty else [])
+
+            fuente_sel = st.selectbox("Fuente de datos", fuentes_disp)
+            pais_sel = st.selectbox("País de destino", paises_disp)
+
+            st.divider()
+            resumen = get_resumen_fuentes()
+            st.markdown("**Fuentes cargadas**")
+            if resumen:
+                for f_nom, cant in resumen.items():
+                    st.caption(f"• **{f_nom}:** {cant:,} envíos limpios")
+            else:
+                st.caption("Sin datos analíticos cargados todavía.")
+        else:
+            st.markdown("**Ubicación de Entrega**")
+            st.caption(f"{usuario_actual['municipio']}, {usuario_actual['estado']} ({usuario_actual['pais']})")
+            st.caption(usuario_actual["direccion"])
+
+    if usuario_actual["rol"] == "Cliente":
+        render_panel_cliente(usuario_actual)
+    else:
+        render_panel_operador(usuario_actual, fuente_sel, pais_sel)
+
+
+=== database\databaseOT.py ===
+import hashlib
+import hmac
+import os
+from datetime import datetime
+from dotenv import load_dotenv
+import pandas as pd
+from supabase import Client, create_client
+
+load_dotenv()
+
+
+def norm(valor):
+    if not valor:
+        return ""
+    return " ".join(str(valor).strip().upper().split())
+
+
+# Convierte fechas/horas a string ISO o a None si vienen vacías o como texto "None"/"null"
+def _normalizar_fecha_iso(valor):
+    if valor is None:
+        return None
+    if hasattr(valor, "isoformat"):
+        return valor.isoformat()
+    texto = str(valor).strip()
+    if not texto or texto.lower() in ("none", "null", "nan"):
+        return None
+    return texto
+
+
+def get_client():
+    url_supabase = os.getenv("SUPABASE_URL")
+    clave_supabase = os.getenv("SUPABASE_KEY")
+
+    # Sin credenciales en .env no se puede inicializar el cliente de Supabase
+    if not url_supabase or not clave_supabase:
+        raise ValueError("Faltan SUPABASE_URL o SUPABASE_KEY en el archivo .env")
+
+    return create_client(url_supabase, clave_supabase)
+
+
+# Convierte minutos a un dict y texto en formato días, horas, minutos y segundos
+def minutos_a_dhms(minutos):
+    if minutos is None or pd.isna(minutos):
+        return None
+
+    total_segundos = max(0, int(round(float(minutos) * 60)))
+    dias_calculados, resto_segundos = divmod(total_segundos, 86_400)
+    horas_calculadas, resto_segundos = divmod(resto_segundos, 3_600)
+    minutos_calculados, segundos_calculados = divmod(resto_segundos, 60)
+
+    return {
+        "dias": dias_calculados,
+        "horas": horas_calculadas,
+        "minutos": minutos_calculados,
+        "segundos": segundos_calculados,
+        "texto": (
+            f"{dias_calculados}d {horas_calculadas:02d}h "
+            f"{minutos_calculados:02d}m {segundos_calculados:02d}s"
+        ),
+    }
+
+
+# Añade el ETA formateado para mostrar en menús o vistas sin alterar el registro de la BD
+def formatear_envio_para_vista(envio):
+    envio_formateado = dict(envio)
+    desglose_eta = minutos_a_dhms(envio_formateado.get("eta_estimado_min"))
+    envio_formateado["eta_dhms"] = desglose_eta["texto"] if desglose_eta else "N/A"
+    return envio_formateado
+
+
+# ---------------------------------------------------------------------------
+# GEOGRAFÍA
+# ---------------------------------------------------------------------------
+
+
+def validar_ubicacion(pais, estado, municipio, client=None):
+    cliente_bd = client or get_client()
+    consulta_ubicacion = (
+        cliente_bd.table("municipios")
+        .select("nombre")
+        .eq("nombre_pais", norm(pais))
+        .eq("nombre_estado", norm(estado))
+        .eq("nombre", norm(municipio))
+        .limit(1)
+        .execute()
+    )
+    return bool(consulta_ubicacion.data)
+
+
+def listar_paises(client=None):
+    cliente_bd = client or get_client()
+    consulta_paises = cliente_bd.table("paises").select("nombre").order("nombre").execute()
+    return [fila["nombre"] for fila in (consulta_paises.data or [])]
+
+
+def listar_estados(pais, client=None):
+    cliente_bd = client or get_client()
+    consulta_estados = (
+        cliente_bd.table("estados")
+        .select("nombre")
+        .eq("nombre_pais", norm(pais))
+        .order("nombre")
+        .execute()
+    )
+    return [fila["nombre"] for fila in (consulta_estados.data or [])]
+
+
+def listar_municipios(pais, estado, client=None):
+    cliente_bd = client or get_client()
+    consulta_municipios = (
+        cliente_bd.table("municipios")
+        .select("nombre")
+        .eq("nombre_pais", norm(pais))
+        .eq("nombre_estado", norm(estado))
+        .order("nombre")
+        .execute()
+    )
+    return [fila["nombre"] for fila in (consulta_municipios.data or [])]
+
+
+# ---------------------------------------------------------------------------
+# USUARIOS Y CONTRASEÑAS
+# ---------------------------------------------------------------------------
+
+
+# Usa 100k iteraciones PBKDF2 con sal aleatoria para evitar hashes idénticos
+def hashear_password(password_plana):
+    pista_aleatoria = os.urandom(16)
+    clave_en_bytes = password_plana.encode("utf-8")
+    huella_generada = hashlib.pbkdf2_hmac(
+        "sha256", clave_en_bytes, pista_aleatoria, 100_000
+    )
+    return f"{pista_aleatoria.hex()}${huella_generada.hex()}"
+
+
+def verificar_password(password_plana, password_guardada):
+    # Rechaza formatos corruptos o sin sal antes de hacer split/fromhex
+    if not password_guardada or "$" not in password_guardada:
+        return False
+
+    pista_guardada_hex, huella_guardada_hex = password_guardada.split("$", 1)
+    pista_en_bytes = bytes.fromhex(pista_guardada_hex)
+    huella_nueva = hashlib.pbkdf2_hmac(
+        "sha256", password_plana.encode("utf-8"), pista_en_bytes, 100_000
+    )
+    return hmac.compare_digest(huella_nueva.hex(), huella_guardada_hex)
+
+
+def crear_usuario(
+    id_usuario,
+    nombre,
+    password,
+    rol,
+    pais=None,
+    estado=None,
+    municipio=None,
+    direccion=None,
+    client=None,
+):
+    cliente_bd = client or get_client()
+    rol_normalizado = norm(rol)
+
+    if rol_normalizado not in ("OPERADOR", "CLIENTE"):
+        raise ValueError(f"Rol inválido: {rol}. Solo se permite OPERADOR o CLIENTE.")
+
+    pais_normalizado = None
+    estado_normalizado = None
+    municipio_normalizado = None
+    direccion_normalizada = None
+
+    # Solo los clientes requieren validar ubicación de entrega en el catálogo
+    if rol_normalizado == "CLIENTE":
+        pais_normalizado = norm(pais) or None
+        estado_normalizado = norm(estado) or None
+        municipio_normalizado = norm(municipio) or None
+        direccion_normalizada = norm(direccion) or None
+
+        if any(
+            campo is not None
+            for campo in (pais_normalizado, estado_normalizado, municipio_normalizado)
+        ):
+            # Evita guardar ubicaciones incompletas si faltó algún nivel geográfico
+            if not (pais_normalizado and estado_normalizado and municipio_normalizado):
+                raise ValueError(
+                    "Si envías ubicación, debes indicar país, estado y municipio completos."
+                )
+            if not validar_ubicacion(
+                pais_normalizado, estado_normalizado, municipio_normalizado, client=cliente_bd
+            ):
+                raise ValueError(
+                    f"Ubicación no válida en catálogo: {municipio_normalizado}, "
+                    f"{estado_normalizado}, {pais_normalizado}"
+                )
+
+    password_hasheada = hashear_password(password)
+
+    datos_usuario = {
+        "id_usuario": norm(id_usuario),
+        "nombre": norm(nombre),
+        "passworduser": password_hasheada,
+        "rol": rol_normalizado,
+        "nombre_pais": pais_normalizado,
+        "nombre_estado": estado_normalizado,
+        "nombre_municipio": municipio_normalizado,
+        "direccion": direccion_normalizada,
+    }
+    insercion_usuario = cliente_bd.table("usuarios").insert(datos_usuario).execute()
+    return insercion_usuario.data[0]
+
+
+def obtener_usuario(id_usuario, client=None):
+    cliente_bd = client or get_client()
+    consulta_usuario = (
+        cliente_bd.table("usuarios")
+        .select("*")
+        .eq("id_usuario", norm(id_usuario))
+        .limit(1)
+        .execute()
+    )
+    return consulta_usuario.data[0] if consulta_usuario.data else None
+
+
+def iniciar_sesion(id_usuario, password_ingresada, client=None):
+    usuario_encontrado = obtener_usuario(id_usuario, client=client)
+    if not usuario_encontrado:
+        return None
+
+    if verificar_password(password_ingresada, usuario_encontrado.get("passworduser")):
+        return usuario_encontrado
+
+    return None
+
+
+# ---------------------------------------------------------------------------
+# VEHÍCULOS
+# ---------------------------------------------------------------------------
+
+
+def crear_vehiculo(placa, tipo_vehiculo, modelo, estado_operativo="DISPONIBLE", client=None):
+    cliente_bd = client or get_client()
+
+    datos_vehiculo = {
+        "placa": norm(placa),
+        "tipo_vehiculo": norm(tipo_vehiculo),
+        "modelo": norm(modelo),
+        "estadooperativo": norm(estado_operativo),
+    }
+
+    insercion_vehiculo = cliente_bd.table("vehiculos").insert(datos_vehiculo).execute()
+    return insercion_vehiculo.data[0]
+
+
+def listar_vehiculos(estado_operativo=None, tipo_vehiculo=None, client=None):
+    cliente_bd = client or get_client()
+    consulta_vehiculos = cliente_bd.table("vehiculos").select("*")
+
+    if estado_operativo:
+        consulta_vehiculos = consulta_vehiculos.eq(
+            "estadooperativo", norm(estado_operativo)
+        )
+
+    if tipo_vehiculo:
+        consulta_vehiculos = consulta_vehiculos.eq("tipo_vehiculo", norm(tipo_vehiculo))
+
+    resultado_vehiculos = consulta_vehiculos.order("id_vehiculo").execute()
+    return resultado_vehiculos.data or []
+
+
+def obtener_vehiculo_por_placa(placa, client=None):
+    cliente_bd = client or get_client()
+    consulta_placa = (
+        cliente_bd.table("vehiculos")
+        .select("*")
+        .eq("placa", norm(placa))
+        .limit(1)
+        .execute()
+    )
+    return consulta_placa.data[0] if consulta_placa.data else None
+
+
+def actualizar_estado_vehiculo(id_vehiculo, nuevo_estado, client=None):
+    cliente_bd = client or get_client()
+    actualizacion_vehiculo = (
+        cliente_bd.table("vehiculos")
+        .update({"estadooperativo": norm(nuevo_estado)})
+        .eq("id_vehiculo", int(id_vehiculo))
+        .execute()
+    )
+    if not actualizacion_vehiculo.data:
+        raise LookupError(f"No se encontró vehículo con id_vehiculo={id_vehiculo}")
+    return actualizacion_vehiculo.data[0]
+
+
+# ---------------------------------------------------------------------------
+# ENVÍOS Y CÁLCULO DE ETA
+# ---------------------------------------------------------------------------
+
+
+# Promedia duracion_real_min de envíos ENTREGADOS por tipo_vehiculo (municipio -> estado -> país)
+def calcular_eta_politica(
+    id_vehiculo,
+    pais_origen,
+    estado_origen,
+    municipio_origen,
+    pais_destino,
+    estado_destino,
+    municipio_destino,
+    eta_defecto_min=120.0,
+    client=None,
+):
+    _ = (pais_origen, estado_origen, municipio_origen)
+    cliente_bd = client or get_client()
+
+    pais_dest_norm = norm(pais_destino)
+    estado_dest_norm = norm(estado_destino)
+    municipio_dest_norm = norm(municipio_destino)
+
+    consulta_vehiculo_actual = (
+        cliente_bd.table("vehiculos")
+        .select("id_vehiculo, tipo_vehiculo")
+        .eq("id_vehiculo", int(id_vehiculo))
+        .limit(1)
+        .execute()
+    )
+    tipo_vehiculo_actual = (
+        norm(consulta_vehiculo_actual.data[0]["tipo_vehiculo"])
+        if consulta_vehiculo_actual.data
+        else ""
+    )
+
+    # Solo envíos ya entregados con duración real alimentan el promedio histórico
+    consulta_envios_pais = (
+        cliente_bd.table("envios")
+        .select("id_vehiculo, pais_destino, estado_destino, municipio_destino, duracion_real_min")
+        .eq("pais_destino", pais_dest_norm)
+        .eq("estado_envio", "ENTREGADO")
+        .not_.is_("duracion_real_min", "null")
+        .execute()
+    )
+    envios_entregados = consulta_envios_pais.data or []
+
+    consulta_todos_vehiculos = (
+        cliente_bd.table("vehiculos").select("id_vehiculo, tipo_vehiculo").execute()
+    )
+    mapa_tipo_por_vehiculo = {
+        int(vehiculo["id_vehiculo"]): norm(vehiculo["tipo_vehiculo"])
+        for vehiculo in (consulta_todos_vehiculos.data or [])
+    }
+
+    if envios_entregados and tipo_vehiculo_actual:
+        df_envios = pd.DataFrame(envios_entregados)
+        # Se agrupa por tipo_vehiculo para aprovechar toda la flota del mismo tipo
+        df_envios["tipo_vehiculo"] = df_envios["id_vehiculo"].map(
+            lambda veh_id: mapa_tipo_por_vehiculo.get(int(veh_id), "")
+            if pd.notna(veh_id)
+            else ""
+        )
+        df_envios["duracion_real_min"] = pd.to_numeric(
+            df_envios["duracion_real_min"], errors="coerce"
+        )
+        df_envios = df_envios[
+            df_envios["duracion_real_min"].notna() & (df_envios["duracion_real_min"] >= 0)
+        ]
+
+        envios_mismo_tipo = df_envios[df_envios["tipo_vehiculo"] == tipo_vehiculo_actual]
+
+        if not envios_mismo_tipo.empty:
+            envios_mismo_municipio = envios_mismo_tipo[
+                (envios_mismo_tipo["estado_destino"] == estado_dest_norm)
+                & (envios_mismo_tipo["municipio_destino"] == municipio_dest_norm)
+            ]
+            if not envios_mismo_municipio.empty:
+                return round(float(envios_mismo_municipio["duracion_real_min"].mean()), 2)
+
+            envios_mismo_estado = envios_mismo_tipo[
+                envios_mismo_tipo["estado_destino"] == estado_dest_norm
+            ]
+            if not envios_mismo_estado.empty:
+                return round(float(envios_mismo_estado["duracion_real_min"].mean()), 2)
+
+            return round(float(envios_mismo_tipo["duracion_real_min"].mean()), 2)
+
+    return round(max(0.0, float(eta_defecto_min)), 2)
+
+
+# Crea el envío anulando eta_estimado_min y asignando siempre el promedio calculado
+def crear_envio(
+    id_cliente,
+    id_vehiculo,
+    pais_origen,
+    estado_origen,
+    municipio_origen,
+    pais_destino,
+    estado_destino,
+    municipio_destino,
+    distancia,
+    eta_estimado_min,
+    tiempo_salida,
+    tiempo_entrega,
+    estado_envio="EN CAMINO",
+    duracion_real_min=None,
+    client=None,
+):
+    _ = eta_estimado_min
+    cliente_bd = client or get_client()
+
+    cliente_normalizado = norm(id_cliente)
+    if not obtener_usuario(cliente_normalizado, client=cliente_bd):
+        raise ValueError(f"No existe el usuario/cliente: {cliente_normalizado}")
+
+    consulta_vehiculo = (
+        cliente_bd.table("vehiculos")
+        .select("id_vehiculo")
+        .eq("id_vehiculo", int(id_vehiculo))
+        .limit(1)
+        .execute()
+    )
+    if not consulta_vehiculo.data:
+        raise ValueError(f"No existe vehículo con id_vehiculo={id_vehiculo}")
+
+    pais_orig_norm = norm(pais_origen)
+    estado_orig_norm = norm(estado_origen)
+    municipio_orig_norm = norm(municipio_origen)
+    pais_dest_norm = norm(pais_destino)
+    estado_dest_norm = norm(estado_destino)
+    municipio_dest_norm = norm(municipio_destino)
+
+    if not validar_ubicacion(
+        pais_orig_norm, estado_orig_norm, municipio_orig_norm, client=cliente_bd
+    ):
+        raise ValueError(
+            f"Origen no válido en catálogo: {municipio_orig_norm}, "
+            f"{estado_orig_norm}, {pais_orig_norm}"
+        )
+
+    if not validar_ubicacion(
+        pais_dest_norm, estado_dest_norm, municipio_dest_norm, client=cliente_bd
+    ):
+        raise ValueError(
+            f"Destino no válido en catálogo: {municipio_dest_norm}, "
+            f"{estado_dest_norm}, {pais_dest_norm}"
+        )
+
+    eta_promedio_min = calcular_eta_politica(
+        id_vehiculo=id_vehiculo,
+        pais_origen=pais_orig_norm,
+        estado_origen=estado_orig_norm,
+        municipio_origen=municipio_orig_norm,
+        pais_destino=pais_dest_norm,
+        estado_destino=estado_dest_norm,
+        municipio_destino=municipio_dest_norm,
+        client=cliente_bd,
+    )
+
+    estado_norm = norm(estado_envio)
+    # Limpia valores vacíos o texto "None"/"null" para que Supabase guarde NULL y no falle
+    salida_iso = _normalizar_fecha_iso(tiempo_salida)
+    entrega_iso = _normalizar_fecha_iso(tiempo_entrega)
+
+    # Si se crea ya como ENTREGADO sin hora de entrega, registra la hora actual
+    if estado_norm == "ENTREGADO" and entrega_iso is None:
+        entrega_iso = datetime.now().isoformat()
+
+    duracion_normalizada = None
+    if duracion_real_min is not None and str(duracion_real_min).strip().lower() not in (
+        "",
+        "none",
+        "null",
+        "nan",
+    ):
+        duracion_normalizada = round(max(0.0, float(duracion_real_min)), 2)
+
+    datos_envio = {
+        "id_cliente": cliente_normalizado,
+        "id_vehiculo": int(id_vehiculo),
+        "pais_origen": pais_orig_norm,
+        "estado_origen": estado_orig_norm,
+        "municipio_origen": municipio_orig_norm,
+        "pais_destino": pais_dest_norm,
+        "estado_destino": estado_dest_norm,
+        "municipio_destino": municipio_dest_norm,
+        "distancia": round(max(0.0, float(distancia)), 2),
+        "estado_envio": estado_norm,
+        "eta_estimado_min": eta_promedio_min,
+        "tiempo_salida": salida_iso,
+        "tiempo_entrega": entrega_iso,
+        "duracion_real_min": duracion_normalizada,
+    }
+
+    insercion_envio = cliente_bd.table("envios").insert(datos_envio).execute()
+    return insercion_envio.data[0]
+
+
+def listar_envios(estado_envio=None, id_cliente=None, client=None):
+    cliente_bd = client or get_client()
+    consulta_envios = cliente_bd.table("envios").select("*")
+
+    if estado_envio:
+        consulta_envios = consulta_envios.eq("estado_envio", norm(estado_envio))
+
+    if id_cliente:
+        consulta_envios = consulta_envios.eq("id_cliente", norm(id_cliente))
+
+    resultado_envios = consulta_envios.order("id_envio", desc=True).execute()
+    return resultado_envios.data or []
+
+
+# Al entregar, registra hora actual si no se indica y calcula duracion_real_min contra salida
+def actualizar_estado_envio(
+    id_envio,
+    nuevo_estado,
+    duracion_real_min=None,
+    tiempo_entrega=None,
+    client=None,
+):
+    cliente_bd = client or get_client()
+    estado_normalizado = norm(nuevo_estado)
+
+    consulta_actual = (
+        cliente_bd.table("envios")
+        .select("*")
+        .eq("id_envio", int(id_envio))
+        .limit(1)
+        .execute()
+    )
+    if not consulta_actual.data:
+        raise LookupError(f"No se encontró envío con id_envio={id_envio}")
+
+    envio_actual = consulta_actual.data[0]
+    campos_actualizar = {"estado_envio": estado_normalizado}
+
+    fecha_salida_raw = envio_actual.get("tiempo_salida")
+    fecha_salida_dt = (
+        datetime.fromisoformat(str(fecha_salida_raw)) if fecha_salida_raw else None
+    )
+
+    fecha_entrega_dt = None
+    if tiempo_entrega is not None:
+        fecha_entrega_dt = (
+            tiempo_entrega
+            if hasattr(tiempo_entrega, "timestamp")
+            else datetime.fromisoformat(str(tiempo_entrega))
+        )
+    elif estado_normalizado == "ENTREGADO":
+        # Alinea zona horaria con tiempo_salida si este viene con offset
+        if fecha_salida_dt is not None and fecha_salida_dt.tzinfo is not None:
+            fecha_entrega_dt = datetime.now(fecha_salida_dt.tzinfo)
+        else:
+            fecha_entrega_dt = datetime.now()
+
+    if fecha_entrega_dt is not None:
+        campos_actualizar["tiempo_entrega"] = fecha_entrega_dt.isoformat()
+
+    # Calcula la duración real al entregar para alimentar el promedio de futuros envíos
+    if (
+        estado_normalizado == "ENTREGADO"
+        and fecha_salida_dt is not None
+        and fecha_entrega_dt is not None
+    ):
+        if fecha_salida_dt.tzinfo is not None and fecha_entrega_dt.tzinfo is None:
+            fecha_entrega_dt = fecha_entrega_dt.replace(tzinfo=fecha_salida_dt.tzinfo)
+        elif fecha_salida_dt.tzinfo is None and fecha_entrega_dt.tzinfo is not None:
+            fecha_salida_dt = fecha_salida_dt.replace(tzinfo=fecha_entrega_dt.tzinfo)
+
+        minutos_reales = max(
+            0.0, (fecha_entrega_dt - fecha_salida_dt).total_seconds() / 60.0
+        )
+        campos_actualizar["duracion_real_min"] = round(minutos_reales, 2)
+    elif duracion_real_min is not None:
+        campos_actualizar["duracion_real_min"] = round(
+            max(0.0, float(duracion_real_min)), 2
+        )
+
+    actualizacion_envio = (
+        cliente_bd.table("envios")
+        .update(campos_actualizar)
+        .eq("id_envio", int(id_envio))
+        .execute()
+    )
+    return actualizacion_envio.data[0]
+
+
+# ---------------------------------------------------------------------------
+# ANALÍTICA CON PANDAS
+# ---------------------------------------------------------------------------
+
+
+def obtener_envios_df(client=None):
+    cliente_bd = client or get_client()
+    consulta_vista = (
+        cliente_bd.table("vista_envios_analitica")
+        .select("*")
+        .order("id_envio")
+        .execute()
+    )
+    df_envios = pd.DataFrame(consulta_vista.data or [])
+
+    if df_envios.empty:
+        return df_envios
+
+    for columna_numerica in ["distancia", "eta_estimado_min", "duracion_real_min"]:
+        if columna_numerica in df_envios.columns:
+            df_envios[columna_numerica] = pd.to_numeric(
+                df_envios[columna_numerica], errors="coerce"
+            )
+
+    for columna_fecha in ["tiempo_salida", "tiempo_entrega"]:
+        if columna_fecha in df_envios.columns:
+            df_envios[columna_fecha] = pd.to_datetime(
+                df_envios[columna_fecha], errors="coerce"
+            )
+
+    if "distancia" in df_envios.columns and "duracion_real_min" in df_envios.columns:
+        df_envios["min_por_km"] = (
+            df_envios["duracion_real_min"] / df_envios["distancia"].replace(0, pd.NA)
+        ).round(2)
+
+    # Desvío positivo significa que el envío tardó más de lo estimado inicialmente
+    if (
+        "eta_estimado_min" in df_envios.columns
+        and "duracion_real_min" in df_envios.columns
+    ):
+        df_envios["desvio_eta_min"] = (
+            df_envios["duracion_real_min"] - df_envios["eta_estimado_min"]
+        ).round(2)
+
+    return df_envios
+
+
+# ---------------------------------------------------------------------------
+# VACIAR BASE DE DATOS
+# ---------------------------------------------------------------------------
+
+
+# Borra primero envíos por claves foráneas con usuarios y vehículos
+def limpiar_base_datos(incluir_catalogos=False, client=None):
+    cliente_bd = client or get_client()
+
+    cliente_bd.table("envios").delete().neq("id_envio", -1).execute()
+    cliente_bd.table("vehiculos").delete().neq("id_vehiculo", -1).execute()
+    cliente_bd.table("usuarios").delete().not_.is_("id_usuario", "null").execute()
+
+    if incluir_catalogos:
+        cliente_bd.table("municipios").delete().not_.is_("nombre", "null").execute()
+        cliente_bd.table("estados").delete().not_.is_("nombre", "null").execute()
+        cliente_bd.table("paises").delete().not_.is_("nombre", "null").execute()
+
+    return True
+
+=== database\scripts\cargaPaises.py ===
+import os
+import unicodedata
+import requests
+from dotenv import load_dotenv
+from supabase import Client, create_client
+
+load_dotenv()
+
+SUPABASE_URL = os.getenv("SUPABASE_URL")
+SUPABASE_KEY = os.getenv("SUPABASE_KEY")
+
+if not SUPABASE_URL or not SUPABASE_KEY:
+    raise ValueError("Faltan SUPABASE_URL o SUPABASE_KEY en el archivo .env")
+
+supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+
+# Códigos ISO2 de los demás países de América (excluyendo VE) + Corea del Sur (KR)
+PAISES_OBJETIVO = {
+    "AG": "ANTIGUA Y BARBUDA",
+    "AR": "ARGENTINA",
+    "BS": "BAHAMAS",
+    "BB": "BARBADOS",
+    "BZ": "BELICE",
+    "BO": "BOLIVIA",
+    "BR": "BRASIL",
+    "CA": "CANADA",
+    "CL": "CHILE",
+    "CO": "COLOMBIA",
+    "CR": "COSTA RICA",
+    "CU": "CUBA",
+    "DM": "DOMINICA",
+    "EC": "ECUADOR",
+    "SV": "EL SALVADOR",
+    "US": "ESTADOS UNIDOS",
+    "GD": "GRANADA",
+    "GT": "GUATEMALA",
+    "GY": "GUYANA",
+    "HT": "HAITI",
+    "HN": "HONDURAS",
+    "JM": "JAMAICA",
+    "MX": "MEXICO",
+    "NI": "NICARAGUA",
+    "PA": "PANAMA",
+    "PY": "PARAGUAY",
+    "PE": "PERU",
+    "DO": "REPUBLICA DOMINICANA",
+    "KN": "SAN CRISTOBAL Y NIEVES",
+    "VC": "SAN VICENTE Y LAS GRANADINAS",
+    "LC": "SANTA LUCIA",
+    "SR": "SURINAM",
+    "TT": "TRINIDAD Y TOBAGO",
+    "UY": "URUGUAY",
+    # "VE" ya fue cargado mediante SQL con sus 335 municipios oficiales
+    "KR": "COREA DEL SUR",
+}
+
+DATASET_URL = (
+    "https://raw.githubusercontent.com/dr5hn/"
+    "countries-states-cities-database/master/json/countries%2Bstates%2Bcities.json"
+)
+
+
+def normalizar(texto: str) -> str:
+    """Convierte a mayúsculas, elimina tildes/diacríticos y limpia espacios."""
+    if not texto:
+        return ""
+    sin_tildes = "".join(
+        c for c in unicodedata.normalize("NFD", texto)
+        if unicodedata.category(c) != "Mn"
+    )
+    return " ".join(sin_tildes.upper().split())[:100]
+
+
+def insertar_por_lotes(tabla: str, registros: list[dict], conflicto: str, tamano_lote: int = 500):
+    total = len(registros)
+    for i in range(0, total, tamano_lote):
+        lote = registros[i : i + tamano_lote]
+        supabase.table(tabla).upsert(lote, on_conflict=conflicto).execute()
+        print(f"  -> {tabla}: {min(i + tamano_lote, total)}/{total}")
+
+
+def cargar_geografia():
+    print("Descargando catálogo geográfico...")
+    resp = requests.get(DATASET_URL, timeout=60)
+    resp.raise_for_status()
+    data = resp.json()
+
+    paises_rows = []
+    estados_rows = {}
+    municipios_rows = {}
+
+    for pais in data:
+        iso2 = pais.get("iso2")
+        if iso2 not in PAISES_OBJETIVO:
+            continue
+
+        nombre_pais = PAISES_OBJETIVO[iso2]
+        paises_rows.append({"nombre": nombre_pais})
+
+        for estado in pais.get("states", []):
+            nombre_estado = normalizar(estado.get("name", ""))
+            if not nombre_estado:
+                continue
+
+            estados_rows[(nombre_pais, nombre_estado)] = {
+                "nombre": nombre_estado,
+                "nombre_pais": nombre_pais,
+            }
+
+            ciudades = estado.get("cities", [])
+            if not ciudades:
+                municipios_rows[(nombre_pais, nombre_estado, nombre_estado)] = {
+                    "nombre": nombre_estado,
+                    "nombre_pais": nombre_pais,
+                    "nombre_estado": nombre_estado,
+                }
+            else:
+                for ciudad in ciudades:
+                    nombre_muni = normalizar(ciudad.get("name", ""))
+                    if not nombre_muni:
+                        continue
+                    municipios_rows[(nombre_pais, nombre_estado, nombre_muni)] = {
+                        "nombre": nombre_muni,
+                        "nombre_pais": nombre_pais,
+                        "nombre_estado": nombre_estado,
+                    }
+
+    print(f"Insertando {len(paises_rows)} países...")
+    insertar_por_lotes("paises", paises_rows, "nombre")
+
+    lista_estados = list(estados_rows.values())
+    print(f"Insertando {len(lista_estados)} estados/divisiones...")
+    insertar_por_lotes("estados", lista_estados, "nombre_pais,nombre")
+
+    lista_municipios = list(municipios_rows.values())
+    print(f"Insertando {len(lista_municipios)} municipios/ciudades...")
+    insertar_por_lotes("municipios", lista_municipios, "nombre_pais,nombre_estado,nombre")
+
+    print("Catálogo geográfico cargado con éxito.")
+
+
+if __name__ == "__main__":
+    cargar_geografia()
+
+=== skytrack\modelos.py ===
+import time
+from typing import List, Optional, Dict, Any
+
+# CLASE PADRE: Usuario
+class Usuario:
+    """Clase base para todos los usuarios del sistema."""
+    def __init__(self, id_usuario: str, nombre: str, contra: str):
+        self.id = id_usuario
+        self.nombre = nombre
+        self.contra = contra
+
+    def autenticar(self, intento_contra: str) -> bool:
+        """Método de autenticación común para cualquier usuario."""
+        return self.contra == intento_contra
+
+# CLASE HIJA: Cliente
+class Cliente(Usuario):
+    """Hereda de Usuario e incluye datos de ubicación."""
+    def __init__(self, id_usuario: str, nombre: str, contra: str, estado: str, municipio: str, direccion: str):
+        super().__init__(id_usuario, nombre, contra)
+        self.estado = estado
+        self.municipio = municipio
+        self.direccion = direccion
+
+    def filtrar_envios_propios(self, todos_los_envios: List['Envio']) -> List['Envio']:
+        """Filtra y retorna solo los envíos que pertenecen a este cliente."""
+        return [envio for envio in todos_los_envios if envio.cliente_id == self.id]
+    
+    def desde_dict(cls, d: Dict[str, Any]) -> 'Cliente':
+        """Convierte un diccionario de la BD en una instancia de Cliente."""
+        return cls(
+            id_usuario=d["id"],
+            nombre=d["nombre"],
+            contrasena=d["contrasena"],
+            estado=d["estado"],
+            municipio=d["municipio"],
+            direccion=d["direccion"]
+        )
+
+    def a_dict(self) -> Dict[str, Any]:
+        """Convierte la instancia de Cliente en un diccionario para la BD."""
+        return {
+            "id": self.id,
+            "nombre": self.nombre,
+            "contrasena": self.contrasena,
+            "estado": self.estado,
+            "municipio": self.municipio,
+            "direccion": self.direccion
+        }
+
+# CLASE HIJA: Operador
+class Operador(Usuario):
+    """Hereda de Usuario e incluye validación de seguridad empresarial."""
+    # Token extraído de la configuración de la BD y la interfaz de usuario
+    TOKEN_EMPRESARIAL = "SKYTRACK2026" 
+
+    def __init__(self, id_usuario: str, nombre: str, contrasena: str):
+        super().__init__(id_usuario, nombre, contrasena)
+
+    def validar_token_seguridad(self, token_intento: str) -> bool:
+        """Valida el token de seguridad empresarial requerido para operadores."""
+        return token_intento == self.TOKEN_EMPRESARIAL
+
+    def desde_dict(cls, d: Dict[str, Any]) -> 'Operador':
+        """Convierte un diccionario de la BD en una instancia de Operador."""
+        return cls(
+            id_usuario=d["id"],
+            nombre=d["nombre"],
+            contrasena=d["contrasena"]
+        )
+
+    def a_dict(self) -> Dict[str, Any]:
+        """Convierte la instancia de Operador en un diccionario para la BD."""
+        return {
+            "id": self.id,
+            "nombre": self.nombre,
+            "contrasena": self.contrasena
+        }
+
+# CLASE: Dron
+class Dron:
+    """Manejo de la flota de drones y sus estados."""
+    ESTADOS_PERMITIDOS = ["Disponible", "En Camino", "Entregado", "Retornando", "Extraviado"]
+
+    def __init__(self, id_dron: str, modelo: str, estado: str = "Disponible", envio_activo_id: Optional[str] = None):
+        self.id = id_dron
+        self.modelo = modelo
+        self.estado = estado
+        self.envio_activo_id = envio_activo_id
+
+    def actualizar_estado(self, nuevo_estado: str):
+        """Valida y actualiza el estado del dron."""
+        if nuevo_estado in self.ESTADOS_PERMITIDOS:
+            self.estado = nuevo_estado
+        else:
+            raise ValueError(f"Estado '{nuevo_estado}' no válido. Opciones: {self.ESTADOS_PERMITIDOS}")
+
+    def desde_dict(cls, d: Dict[str, Any]) -> 'Dron':
+        """Convierte un diccionario de la BD en una instancia de Dron."""
+        return cls(
+            id_dron=d["id"],
+            modelo=d["modelo"],
+            estado=d.get("estado", "Disponible"),
+            envio_activo_id=d.get("envio_activo_id")
+        )
+
+    def a_dict(self) -> Dict[str, Any]:
+        """Convierte la instancia de Dron en un diccionario para la BD."""
+        return {
+            "id": self.id,
+            "modelo": self.modelo,
+            "estado": self.estado,
+            "envio_activo_id": self.envio_activo_id
+        }
+
+# CLASE: Envio
+class Envio:
+    """Vinculación de dron, cliente, ubicaciones y marcas de tiempo."""
+    def __init__(self, id_envio: str, dron_id: str, cliente_id: str,
+                 estado_destino: str, municipio_destino: str, direccion_destino: str,
+                 operador_id: str, eta_estimado_min: float,
+                 distancia: float = 0.0, tiempo_salida: Optional[float] = None):
+        self.id = id_envio
+        self.dron_id = dron_id
+        self.cliente_id = cliente_id
+        self.operador_id = operador_id
+
+        self.estado_destino = estado_destino
+        self.municipio_destino = municipio_destino
+        self.direccion_destino = direccion_destino
+        self.distancia = float(distancia)
+
+        self.estado_envio = "EN CAMINO"
+        self.tiempo_salida = tiempo_salida if tiempo_salida is not None else time.time()
+        self.tiempo_entrega = None
+        self.tiempo_retorno = None
+
+        self.eta_estimado_min = float(eta_estimado_min)
+        self.duracion_real_min = None
+
+    def a_dict(self) -> Dict[str, Any]:
+        """Convierte la instancia de Envio en un diccionario."""
+        return {
+            "id": self.id,
+            "dron_id": self.dron_id,
+            "cliente_id": self.cliente_id,
+            "estado_destino": self.estado_destino,
+            "municipio_destino": self.municipio_destino,
+            "direccion_destino": self.direccion_destino,
+            "distancia": float(self.distancia),
+            "estado_envio": self.estado_envio,
+            "tiempo_salida": self.tiempo_salida,
+            "tiempo_entrega": self.tiempo_entrega,
+            "tiempo_retorno": self.tiempo_retorno,
+            "eta_estimado_min": float(self.eta_estimado_min),
+            "duracion_real_min": self.duracion_real_min,
+            "operador_id": self.operador_id
+        }
+
+    def registrar_entrega(self):
+        """Registra la hora de entrega, actualiza el estado y calcula la duración."""
+        self.tiempo_entrega = time.time()
+        self.estado_envio = "ENTREGADO"
+        if self.tiempo_salida:
+            self.duracion_real_min = round((self.tiempo_entrega - self.tiempo_salida) / 60, 2)
+
+    def registrar_retorno(self):
+        """Registra el momento en que el dron vuelve a la base."""
+        self.tiempo_retorno = time.time()
+        self.estado_envio = "RETORNANDO"
+
+=== skytrack\simular_envios.py ===
+import random
+from datetime import datetime, timedelta
+from databaseOT import crear_envio, listar_estados, listar_municipios, listar_vehiculos
+
+
+def generar_envios_vzla(cantidad=10, id_cliente="CLI-001", id_vehiculo=None, guardar=False):
+    # Cargo estados y municipios de Venezuela desde la BD
+    estados = listar_estados("VENEZUELA")
+    rutas = {}
+    for est in estados:
+        mun = listar_municipios("VENEZUELA", est)
+        if mun:
+            rutas[est] = mun
+
+    if not rutas:
+        return []
+
+    if id_vehiculo is None:
+        vehiculos = listar_vehiculos()
+        if not vehiculos:
+            return []
+        id_vehiculo = vehiculos[0]["id_vehiculo"]
+
+    envios = []
+    ahora = datetime.now()
+    lista_estados = list(rutas.keys())
+
+    for _ in range(cantidad):
+        est_orig = random.choice(lista_estados)
+        mun_orig = random.choice(rutas[est_orig])
+        est_dest = random.choice(lista_estados)
+        mun_dest = random.choice(rutas[est_dest])
+
+        distancia = round(random.uniform(3.0, 150.0), 2)
+        eta_estimado = round(random.uniform(15.0, 180.0), 2)
+        tiempo_salida = ahora - timedelta(hours=random.randint(1, 48))
+
+        # Dejo algunos envíos ya entregados y otros en camino
+        if random.choice([True, False]):
+            duracion_real = round(max(5.0, eta_estimado + random.uniform(-15.0, 25.0)), 2)
+            tiempo_entrega = tiempo_salida + timedelta(minutes=duracion_real)
+            estado_envio = "ENTREGADO"
+        else:
+            duracion_real = None
+            tiempo_entrega = None
+            estado_envio = "EN CAMINO"
+
+        envio = {
+            "id_cliente": id_cliente,
+            "id_vehiculo": id_vehiculo,
+            "pais_origen": "VENEZUELA",
+            "estado_origen": est_orig,
+            "municipio_origen": mun_orig,
+            "pais_destino": "VENEZUELA",
+            "estado_destino": est_dest,
+            "municipio_destino": mun_dest,
+            "distancia": distancia,
+            "eta_estimado_min": eta_estimado,
+            "tiempo_salida": tiempo_salida.isoformat(),
+            "tiempo_entrega": tiempo_entrega.isoformat() if tiempo_entrega else None,
+            "estado_envio": estado_envio,
+            "duracion_real_min": duracion_real,
+        }
+
+        if guardar:
+            datos = crear_envio(
+                id_cliente=id_cliente,
+                id_vehiculo=id_vehiculo,
+                pais_origen="VENEZUELA",
+                estado_origen=est_orig,
+                municipio_origen=mun_orig,
+                pais_destino="VENEZUELA",
+                estado_destino=est_dest,
+                municipio_destino=mun_dest,
+                distancia=distancia,
+                eta_estimado_min=eta_estimado,
+                tiempo_salida=tiempo_salida,
+                tiempo_entrega=tiempo_entrega,
+                estado_envio=estado_envio,
+                duracion_real_min=duracion_real,
+            )
+            envios.append(datos)
+        else:
+            envios.append(envio)
+
+    return envios
+
+
+if __name__ == "__main__":
+    resultado = generar_envios_vzla(cantidad=5, guardar=False)
+    for envio in resultado:
+        print(envio)
+
+=== src\charts.py ===
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+PALETA = {
+    "fondo_card": "#1E293B",
+    "primario": "#38BDF8",
+    "secundario": "#FB923C",
+    "alerta": "#F87171",
+    "neutro": "#64748B",
+    "texto": "#F8FAFC",
+    "subtexto": "#94A3B8",
+    "grilla": "#334155",
+}
+
+
+def _figura_vacia(titulo: str, mensaje: str = "Sin datos disponibles para los filtros actuales"):
+    fig, ax = plt.subplots(figsize=(7.5, 4.0), facecolor=PALETA["fondo_card"])
+    ax.set_facecolor(PALETA["fondo_card"])
+    ax.text(0.5, 0.5, mensaje, ha="center", va="center", color=PALETA["subtexto"], fontsize=10.5)
+    ax.set_title(titulo, loc="left", fontsize=12, fontweight="bold", color=PALETA["texto"], pad=14)
+    ax.axis("off")
+    plt.tight_layout()
+    return fig
+
+
+def _estilizar_ejes(ax, titulo, xlabel="", ylabel=""):
+    ax.set_title(titulo, loc="left", fontsize=12, fontweight="bold", color=PALETA["texto"], pad=14)
+    if xlabel:
+        ax.set_xlabel(xlabel, fontsize=9.5, color=PALETA["subtexto"], labelpad=8)
+    if ylabel:
+        ax.set_ylabel(ylabel, fontsize=9.5, color=PALETA["subtexto"], labelpad=8)
+
+    ax.spines["top"].set_visible(False)
+    ax.spines["right"].set_visible(False)
+    ax.spines["left"].set_color(PALETA["grilla"])
+    ax.spines["bottom"].set_color(PALETA["grilla"])
+    ax.tick_params(colors=PALETA["subtexto"], labelsize=9)
+    ax.set_facecolor(PALETA["fondo_card"])
+
+
+def plot_ranking_zonas(df_zonas, top_n: int = 10):
+    """Preguntas 1 y 2: Top zonas con más envíos + muestra de zonas con 0 envíos."""
+    if df_zonas is None or df_zonas.empty:
+        return _figura_vacia("Volumen de Envíos por Zona")
+
+    activos = df_zonas[df_zonas["total_envios"] > 0].nlargest(top_n, "total_envios")
+    ceros = df_zonas[df_zonas["total_envios"] == 0].head(3)
+    df_vis = pd.concat([activos, ceros], ignore_index=True).sort_values("total_envios", ascending=True)
+
+    etiquetas = df_vis["municipio"].astype(str) + " (" + df_vis["fuente"].astype(str) + ")"
+    colores = [PALETA["neutro"] if v == 0 else PALETA["primario"] for v in df_vis["total_envios"]]
+
+    fig, ax = plt.subplots(figsize=(7.5, 4.4), facecolor=PALETA["fondo_card"])
+    bars = ax.barh(etiquetas, df_vis["total_envios"], color=colores, height=0.62, edgecolor="none")
+
+    _estilizar_ejes(ax, f"Top {top_n} Zonas Activas y Zonas Sin Envíos", xlabel="Cantidad de envíos (Gris = 0 envíos)")
+    ax.xaxis.grid(True, linestyle="--", alpha=0.6, color=PALETA["grilla"])
+    ax.set_axisbelow(True)
+
+    max_val = df_vis["total_envios"].max() if not df_vis.empty else 1
+    ax.set_xlim(0, max(max_val * 1.18, 1))
+
+    for bar, val in zip(bars, df_vis["total_envios"]):
+        ax.text(
+            val + (max(max_val, 1) * 0.02),
+            bar.get_y() + bar.get_height() / 2,
+            f"{int(val):,}",
+            va="center",
+            fontsize=8.5,
+            fontweight="bold" if val == 0 else "normal",
+            color=PALETA["subtexto"] if val == 0 else PALETA["texto"],
+        )
+
+    plt.tight_layout()
+    return fig
+
+
+def plot_matriz_horarios(df_temporal):
+    """Pregunta 4: Mapa de calor de días de la semana vs. horas pico."""
+    if df_temporal is None or df_temporal.empty:
+        return _figura_vacia("Concentración Horaria de Despachos por Día de la Semana")
+
+    dias_orden = ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"]
+    pivote = (
+        df_temporal.pivot_table(index="dia_nombre", columns="hora", values="total_envios", aggfunc="sum")
+        .reindex(index=dias_orden, columns=range(24))
+        .fillna(0)
+    )
+
+    fig, ax = plt.subplots(figsize=(11, 4.2), facecolor=PALETA["fondo_card"])
+    ax.set_facecolor(PALETA["fondo_card"])
+    im = ax.imshow(pivote.values, aspect="auto", cmap="YlGnBu")
+
+    ax.set_yticks(np.arange(len(dias_orden)))
+    ax.set_yticklabels(dias_orden, fontsize=9.5, color=PALETA["texto"])
+    ax.set_xticks(np.arange(24))
+    ax.set_xticklabels([f"{h:02d}h" for h in range(24)], fontsize=8.5, color=PALETA["subtexto"])
+
+    ax.set_xticks(np.arange(-0.5, 24, 1), minor=True)
+    ax.set_yticks(np.arange(-0.5, len(dias_orden), 1), minor=True)
+    ax.grid(which="minor", color=PALETA["fondo_card"], linestyle="-", linewidth=1.4)
+    ax.tick_params(which="minor", bottom=False, left=False)
+    ax.tick_params(colors=PALETA["subtexto"])
+
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+
+    ax.set_title(
+        "Concentración Horaria de Despachos por Día de la Semana",
+        loc="left",
+        fontsize=12,
+        fontweight="bold",
+        color=PALETA["texto"],
+        pad=14,
+    )
+    cbar = fig.colorbar(im, ax=ax, fraction=0.025, pad=0.02)
+    cbar.outline.set_visible(False)
+    cbar.ax.tick_params(labelsize=8.5, colors=PALETA["subtexto"])
+    cbar.set_label("Total de envíos", fontsize=9, color=PALETA["subtexto"])
+
+    plt.tight_layout()
+    return fig
+
+
+def _top_tiempos(df_tiempos: pd.DataFrame, max_barras: int = 8) -> pd.DataFrame:
+    if "total_envios" in df_tiempos.columns:
+        return df_tiempos.nlargest(max_barras, "total_envios")
+    return df_tiempos.head(max_barras)
+
+
+def plot_preparacion_vs_transporte(df_tiempos):
+    """Pregunta 6: Desglose de tiempo de preparación vs. tiempo de transporte."""
+    if df_tiempos is None or df_tiempos.empty:
+        return _figura_vacia("Desglose: Preparación vs. Transporte")
+
+    df_vis = _top_tiempos(df_tiempos)
+    etiquetas = df_vis["zona"].astype(str) + "\n(" + df_vis["fuente"].astype(str) + ")"
+    fig, ax = plt.subplots(figsize=(7.5, 4.4), facecolor=PALETA["fondo_card"])
+
+    ax.bar(
+        etiquetas,
+        df_vis["preparacion_prom_h"],
+        width=0.52,
+        label="Preparación (Compra → Transportista)",
+        color=PALETA["primario"],
+    )
+    ax.bar(
+        etiquetas,
+        df_vis["transporte_prom_h"],
+        width=0.52,
+        bottom=df_vis["preparacion_prom_h"],
+        label="Transporte (Transportista → Cliente)",
+        color=PALETA["secundario"],
+    )
+
+    _estilizar_ejes(ax, "Desglose: Preparación vs. Transporte (Top Zonas)", ylabel="Horas promedio")
+    ax.tick_params(axis="x", rotation=20, labelsize=8.5)
+    ax.yaxis.grid(True, linestyle="--", alpha=0.6, color=PALETA["grilla"])
+    ax.set_axisbelow(True)
+    leg = ax.legend(frameon=False, loc="upper left", bbox_to_anchor=(0, 1.02), ncol=2, fontsize=8.5)
+    for text in leg.get_texts():
+        text.set_color(PALETA["texto"])
+
+    plt.tight_layout()
+    return fig
+
+
+def plot_eta_vs_real(df_tiempos):
+    """Preguntas 5 y 7: Tiempo prometido (ETA) vs. tiempo real."""
+    if df_tiempos is None or df_tiempos.empty:
+        return _figura_vacia("Tiempo Prometido (ETA) vs. Tiempo Real")
+
+    df_vis = _top_tiempos(df_tiempos)
+    etiquetas = df_vis["zona"].astype(str) + "\n(" + df_vis["fuente"].astype(str) + ")"
+    x = np.arange(len(etiquetas))
+    ancho = 0.36
+
+    fig, ax = plt.subplots(figsize=(7.5, 4.4), facecolor=PALETA["fondo_card"])
+    ax.bar(x - ancho / 2, df_vis["eta_estimado_prom_h"], ancho, label="Tiempo Prometido (ETA)", color=PALETA["primario"])
+    ax.bar(x + ancho / 2, df_vis["duracion_real_prom_h"], ancho, label="Duración Real", color=PALETA["alerta"])
+
+    _estilizar_ejes(ax, "Tiempo Prometido (ETA) vs. Tiempo Real (Top Zonas)", ylabel="Horas promedio")
+    ax.set_xticks(x)
+    ax.set_xticklabels(etiquetas, rotation=20, fontsize=8.5)
+    ax.yaxis.grid(True, linestyle="--", alpha=0.6, color=PALETA["grilla"])
+    ax.set_axisbelow(True)
+    leg = ax.legend(frameon=False, loc="upper left", bbox_to_anchor=(0, 1.02), ncol=2, fontsize=8.5)
+    for text in leg.get_texts():
+        text.set_color(PALETA["texto"])
+
+    plt.tight_layout()
+    return fig
+
+=== src\data_provider.py ===
+import pandas as pd
+import streamlit as st
+from src.descargar_datos import asegurar_datasets
+from src.etl_limpieza import obtener_dataset_maestro
+from src.motor_metricas import (
+    calcular_metricas_zonas,
+    calcular_patrones_horarios,
+    calcular_tiempos_logisticos,
+)
+
+
+@st.cache_data(ttl=120, show_spinner="Verificando y cargando datasets logísticos (la primera vez puede tardar ~1 min)...")
+def _cargar_dataset_maestro_cacheado() -> pd.DataFrame:
+    asegurar_datasets(ruta_data="data")
+    return obtener_dataset_maestro(ruta_data="data")
+
+
+def limpiar_cache_analitica():
+    """Fuerza recarga de datos desde Supabase y archivos CSV locales."""
+    _cargar_dataset_maestro_cacheado.clear()
+
+
+def get_resumen_fuentes() -> dict:
+    """Indica cuántos registros limpios cargó cada fuente activa."""
+    df = _cargar_dataset_maestro_cacheado()
+    if df.empty:
+        return {}
+    return df["fuente"].value_counts().to_dict()
+
+
+def get_metricas_zonas() -> pd.DataFrame:
+    return calcular_metricas_zonas(_cargar_dataset_maestro_cacheado())
+
+
+def get_patrones_horarios() -> pd.DataFrame:
+    return calcular_patrones_horarios(_cargar_dataset_maestro_cacheado())
+
+
+def get_tiempos_logisticos() -> pd.DataFrame:
+    return calcular_tiempos_logisticos(_cargar_dataset_maestro_cacheado())
+
+=== src\descargar_datos.py ===
+from pathlib import Path
+import shutil
+import kagglehub
+
+ARCHIVOS_OLIST = [
+    "olist_orders_dataset.csv",
+    "olist_customers_dataset.csv",
+    "olist_order_items_dataset.csv",
+    "olist_sellers_dataset.csv",
+    "olist_geolocation_dataset.csv",
+]
+
+ARCHIVOS_DATACO = [
+    "DataCoSupplyChainDataset.csv",
+]
+
+
+def _descargar_y_copiar(slug_kaggle: str, archivos_esperados: list[str], carpeta_destino: Path):
+    """Descarga un dataset público de Kaggle y copia solo los CSV necesarios a data/."""
+    faltantes = [f for f in archivos_esperados if not (carpeta_destino / f).exists()]
+    if not faltantes:
+        return
+
+    ruta_cache = Path(kagglehub.dataset_download(slug_kaggle))
+    for nombre in faltantes:
+        coincidencias = list(ruta_cache.rglob(nombre))
+        if coincidencias:
+            shutil.copy2(coincidencias[0], carpeta_destino / nombre)
+
+
+def asegurar_datasets(ruta_data: str = "data") -> tuple[bool, str]:
+    """Verifica que los CSV de Olist y DataCo existan en data/; si faltan, los descarga."""
+    destino = Path(ruta_data)
+    destino.mkdir(parents=True, exist_ok=True)
+
+    todos = ARCHIVOS_OLIST + ARCHIVOS_DATACO
+    if all((destino / f).exists() for f in todos):
+        return True, "Datasets locales listos."
+
+    try:
+        _descargar_y_copiar("olistbr/brazilian-ecommerce", ARCHIVOS_OLIST, destino)
+        _descargar_y_copiar(
+            "shashwatwork/dataco-smart-supply-chain-for-big-data-analysis",
+            ARCHIVOS_DATACO,
+            destino,
+        )
+        return True, "Datasets descargados correctamente en data/."
+    except Exception as e:
+        return False, f"No se pudieron descargar automáticamente los CSV: {e}"
+
+
+if __name__ == "__main__":
+    ok, msg = asegurar_datasets()
+    print(msg)
+
+=== src\etl_limpieza.py ===
+from pathlib import Path
+import unicodedata
+import numpy as np
+import pandas as pd
+from src.geo_utils import calcular_distancia_haversine, obtener_coordenadas
+
+COLUMNAS_MAESTRAS = [
+    "fuente",
+    "pais",
+    "estado",
+    "municipio",
+    "lat",
+    "lon",
+    "distancia_km",
+    "fecha_compra",
+    "preparacion_h",
+    "transporte_h",
+    "eta_estimado_h",
+    "duracion_real_h",
+    "desviacion_h",
+    "en_retraso",
+]
+
+
+def _limpiar_texto(texto: str) -> str:
+    if pd.isna(texto) or not str(texto).strip():
+        return ""
+    sin_tildes = "".join(
+        c for c in unicodedata.normalize("NFD", str(texto))
+        if unicodedata.category(c) != "Mn"
+    )
+    return " ".join(sin_tildes.lower().split())
+
+
+def _normalizar_ciudad(municipio: str, estado: str = "") -> str:
+    clave_muni = _limpiar_texto(municipio)
+    clave_edo = _limpiar_texto(estado)
+
+    if not clave_muni:
+        return ""
+
+    if clave_muni == "libertador" and clave_edo == "merida":
+        return "Libertador (Mérida)"
+
+    equivalencias = {
+        "sao paulo": "São Paulo",
+        "rio de janeiro": "Rio de Janeiro",
+        "boa vista": "Boa Vista",
+        "bogota": "Bogotá",
+        "mexico city": "Ciudad de México",
+        "distrito federal": "Ciudad de México",
+        "vargas": "La Guaira",
+    }
+    if clave_muni in equivalencias:
+        return equivalencias[clave_muni]
+
+    return " ".join(str(municipio).strip().title().split())
+
+
+def _finalizar_esquema(df: pd.DataFrame) -> pd.DataFrame:
+    if df is None or df.empty:
+        return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
+
+    df = df.copy()
+    df["fecha_compra"] = pd.to_datetime(df["fecha_compra"], errors="coerce", utc=False)
+    # Elimina zona horaria si viene con offset (Supabase ISO) para unificar con Olist/DataCo
+    if hasattr(df["fecha_compra"].dt, "tz") and df["fecha_compra"].dt.tz is not None:
+        df["fecha_compra"] = df["fecha_compra"].dt.tz_localize(None)
+
+    cols_numericas = [
+        "lat",
+        "lon",
+        "distancia_km",
+        "preparacion_h",
+        "transporte_h",
+        "eta_estimado_h",
+        "duracion_real_h",
+    ]
+    for col in cols_numericas:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    # Rellenar lat/lon faltantes usando municipio + respaldo por estado
+    sin_coords = df["lat"].isna() | df["lon"].isna()
+    if sin_coords.any():
+        coords = [
+            obtener_coordenadas(m, e)
+            for m, e in zip(df.loc[sin_coords, "municipio"], df.loc[sin_coords, "estado"])
+        ]
+        df.loc[sin_coords, "lat"] = np.array(
+            [np.nan if c[0] is None else float(c[0]) for c in coords],
+            dtype="float64",
+        )
+        df.loc[sin_coords, "lon"] = np.array(
+            [np.nan if c[1] is None else float(c[1]) for c in coords],
+            dtype="float64",
+        )
+
+    df = df.dropna(
+        subset=[
+            "fecha_compra",
+            "preparacion_h",
+            "transporte_h",
+            "eta_estimado_h",
+            "duracion_real_h",
+            "lat",
+            "lon",
+        ]
+    )
+    df = df[
+        (df["preparacion_h"] >= 0)
+        & (df["transporte_h"] > 0)
+        & (df["duracion_real_h"] > 0)
+        & (df["distancia_km"] >= 0)
+    ].copy()
+
+    df["desviacion_h"] = (df["duracion_real_h"] - df["eta_estimado_h"]).round(2)
+    df["en_retraso"] = df["desviacion_h"] > 0
+
+    for col in ["distancia_km", "preparacion_h", "transporte_h", "eta_estimado_h", "duracion_real_h"]:
+        df[col] = df[col].round(2)
+
+    return df[COLUMNAS_MAESTRAS].reset_index(drop=True)
+
+
+def procesar_olist(ruta_data: str = "data") -> pd.DataFrame:
+    base = Path(ruta_data)
+    archivos = {
+        "orders": base / "olist_orders_dataset.csv",
+        "customers": base / "olist_customers_dataset.csv",
+        "items": base / "olist_order_items_dataset.csv",
+        "sellers": base / "olist_sellers_dataset.csv",
+        "geo": base / "olist_geolocation_dataset.csv",
+    }
+    if not archivos["orders"].exists() or not archivos["customers"].exists():
+        return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
+
+    orders = pd.read_csv(archivos["orders"])
+    orders = orders[orders["order_status"] == "delivered"].copy()
+
+    customers = pd.read_csv(archivos["customers"])[
+        ["customer_id", "customer_zip_code_prefix", "customer_city", "customer_state"]
+    ]
+    df = orders.merge(customers, on="customer_id", how="inner")
+
+    if archivos["geo"].exists():
+        geo = (
+            pd.read_csv(archivos["geo"])
+            .groupby("geolocation_zip_code_prefix", as_index=False)[["geolocation_lat", "geolocation_lng"]]
+            .mean()
+        )
+        df = df.merge(
+            geo.rename(
+                columns={
+                    "geolocation_zip_code_prefix": "customer_zip_code_prefix",
+                    "geolocation_lat": "lat_dest",
+                    "geolocation_lng": "lon_dest",
+                }
+            ),
+            on="customer_zip_code_prefix",
+            how="left",
+        )
+
+        if archivos["items"].exists() and archivos["sellers"].exists():
+            items = pd.read_csv(archivos["items"])[["order_id", "seller_id"]].drop_duplicates("order_id")
+            sellers = pd.read_csv(archivos["sellers"])[["seller_id", "seller_zip_code_prefix"]]
+            df = df.merge(items, on="order_id", how="left").merge(sellers, on="seller_id", how="left")
+            df = df.merge(
+                geo.rename(
+                    columns={
+                        "geolocation_zip_code_prefix": "seller_zip_code_prefix",
+                        "geolocation_lat": "lat_orig",
+                        "geolocation_lng": "lon_orig",
+                    }
+                ),
+                on="seller_zip_code_prefix",
+                how="left",
+            )
+            df["distancia_km"] = [
+                calcular_distancia_haversine(la1, lo1, la2, lo2)
+                for la1, lo1, la2, lo2 in zip(df["lat_orig"], df["lon_orig"], df["lat_dest"], df["lon_dest"])
+            ]
+        else:
+            df["distancia_km"] = 0.0
+    else:
+        df["lat_dest"] = np.nan
+        df["lon_dest"] = np.nan
+        df["distancia_km"] = 0.0
+
+    f_compra = pd.to_datetime(df["order_purchase_timestamp"], errors="coerce")
+    f_despacho = pd.to_datetime(df["order_delivered_carrier_date"], errors="coerce")
+    f_entrega = pd.to_datetime(df["order_delivered_customer_date"], errors="coerce")
+    f_prometida = pd.to_datetime(df["order_estimated_delivery_date"], errors="coerce")
+
+    municipios_norm = [
+        _normalizar_ciudad(c, e) for c, e in zip(df["customer_city"], df["customer_state"])
+    ]
+
+    salida = pd.DataFrame({
+        "fuente": "Olist",
+        "pais": "Brasil",
+        "estado": df["customer_state"].astype(str).str.upper().str.strip(),
+        "municipio": municipios_norm,
+        "lat": df["lat_dest"],
+        "lon": df["lon_dest"],
+        "distancia_km": df["distancia_km"],
+        "fecha_compra": f_compra,
+        "preparacion_h": (f_despacho - f_compra).dt.total_seconds() / 3600.0,
+        "transporte_h": (f_entrega - f_despacho).dt.total_seconds() / 3600.0,
+        "eta_estimado_h": (f_prometida - f_compra).dt.total_seconds() / 3600.0,
+        "duracion_real_h": (f_entrega - f_compra).dt.total_seconds() / 3600.0,
+    })
+    return _finalizar_esquema(salida)
+
+
+def procesar_dataco(ruta_csv: str = "data/DataCoSupplyChainDataset.csv") -> pd.DataFrame:
+    ruta = Path(ruta_csv)
+    if not ruta.exists():
+        return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
+
+    df = pd.read_csv(ruta, encoding="latin-1")
+
+    f_compra = pd.to_datetime(df["order date (DateOrders)"], errors="coerce")
+    f_despacho = pd.to_datetime(df["shipping date (DateOrders)"], errors="coerce")
+
+    prep_h = (f_despacho - f_compra).dt.total_seconds() / 3600.0
+    duracion_real_h = pd.to_numeric(df["Days for shipping (real)"], errors="coerce") * 24.0
+    eta_h = pd.to_numeric(df["Days for shipment (scheduled)"], errors="coerce") * 24.0
+    transporte_h = (duracion_real_h - prep_h).clip(lower=0.5)
+
+    municipios_norm = [
+        _normalizar_ciudad(c, e) for c, e in zip(df["Customer City"], df["Customer State"])
+    ]
+    paises_norm = (
+        df["Customer Country"]
+        .astype(str)
+        .str.strip()
+        .replace({"EE. UU.": "Estados Unidos"})
+    )
+
+    salida = pd.DataFrame({
+        "fuente": "DataCo",
+        "pais": paises_norm,
+        "estado": df["Customer State"].astype(str).str.upper().str.strip(),
+        "municipio": municipios_norm,
+        "lat": df["Latitude"],
+        "lon": df["Longitude"],
+        "distancia_km": 0.0,
+        "fecha_compra": f_compra,
+        "preparacion_h": prep_h,
+        "transporte_h": transporte_h,
+        "eta_estimado_h": eta_h,
+        "duracion_real_h": duracion_real_h,
+    })
+    return _finalizar_esquema(salida)
+
+
+def procesar_skytrack() -> pd.DataFrame:
+    """Extrae envíos entregados desde Supabase (vista analítica o tabla envios)."""
+    df_sb = pd.DataFrame()
+    try:
+        from database.databaseOT import obtener_envios_df, listar_envios
+
+        try:
+            df_sb = obtener_envios_df()
+        except Exception:
+            df_sb = pd.DataFrame(listar_envios() or [])
+
+        if df_sb.empty:
+            return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
+
+        df_ent = df_sb[df_sb["estado_envio"].astype(str).str.upper() == "ENTREGADO"].copy()
+        if df_ent.empty:
+            return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
+
+        dur_h = (pd.to_numeric(df_ent["duracion_real_min"], errors="coerce") / 60.0).clip(lower=0.01)
+        eta_h = (pd.to_numeric(df_ent["eta_estimado_min"], errors="coerce") / 60.0).clip(lower=0.01)
+        municipios_norm = [
+            _normalizar_ciudad(m, e)
+            for m, e in zip(df_ent["municipio_destino"], df_ent["estado_destino"])
+        ]
+
+        salida = pd.DataFrame({
+            "fuente": "SkyTrack",
+            "pais": df_ent["pais_destino"].astype(str).str.title().str.strip(),
+            "estado": df_ent["estado_destino"].astype(str).str.title().str.strip(),
+            "municipio": municipios_norm,
+            "lat": np.nan,
+            "lon": np.nan,
+            "distancia_km": pd.to_numeric(df_ent["distancia"], errors="coerce").fillna(0.0),
+            "fecha_compra": pd.to_datetime(df_ent["tiempo_salida"], errors="coerce"),
+            "preparacion_h": 0.0,
+            "transporte_h": dur_h,
+            "eta_estimado_h": eta_h,
+            "duracion_real_h": dur_h,
+        })
+        return _finalizar_esquema(salida)
+    except Exception:
+        return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
+
+
+def obtener_dataset_maestro(ruta_data: str = "data") -> pd.DataFrame:
+    """Unifica las 3 fuentes limpias en un solo DataFrame listo para analítica."""
+    partes = [
+        procesar_olist(ruta_data),
+        procesar_dataco(f"{ruta_data}/DataCoSupplyChainDataset.csv"),
+        procesar_skytrack(),
+    ]
+    validas = [df for df in partes if df is not None and not df.empty]
+    if not validas:
+        return pd.DataFrame(columns=COLUMNAS_MAESTRAS)
+
+    return pd.concat(validas, ignore_index=True)
+
+=== src\geo_utils.py ===
+import json
+import math
+import unicodedata
+from functools import lru_cache
+from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Tuple
+import pandas as pd
+
+# Catálogo base de coordenadas (lat, lon) por municipio/ciudad
+COORDENADAS_ZONAS: Dict[str, Tuple[float, float]] = {
+    "Libertador": (10.4806, -66.9036),
+    "Chacao": (10.4958, -66.8537),
+    "Baruta": (10.4339, -66.8756),
+    "Sucre": (10.4833, -66.8167),
+    "El Hatillo": (10.4214, -66.8247),
+    "La Guaira": (10.5990, -66.9332),
+    "Maiquetia": (10.5944, -66.9562),
+    "Valencia": (10.1620, -68.0077),
+    "Naguanagua": (10.2569, -68.0100),
+    "Maracaibo": (10.6427, -71.6125),
+    "San Francisco": (10.5944, -71.6400),
+    "Libertador (Mérida)": (8.5897, -71.1561),
+    "São Paulo": (-23.5505, -46.6333),
+    "Rio de Janeiro": (-22.9068, -43.1729),
+    "Boa Vista": (2.8235, -60.6758),
+    "Bogotá": (4.7110, -74.0721),
+    "Ciudad de México": (19.4326, -99.1332),
+}
+
+# Coordenadas de respaldo por estado (Venezuela) para no perder ningún envío de los 335 municipios
+COORDENADAS_ESTADOS_VE: Dict[str, Tuple[float, float]] = {
+    "AMAZONAS": (5.6639, -67.6236),
+    "ANZOATEGUI": (10.1362, -64.6862),
+    "APURE": (7.8878, -67.4724),
+    "ARAGUA": (10.2469, -67.5958),
+    "BARINAS": (8.6226, -70.2075),
+    "BOLIVAR": (8.1292, -63.5409),
+    "CARABOBO": (10.1620, -68.0077),
+    "COJEDES": (9.6612, -68.5827),
+    "DELTA AMACURO": (9.0581, -62.0500),
+    "DISTRITO CAPITAL": (10.4806, -66.9036),
+    "FALCON": (11.4045, -69.6734),
+    "GUARICO": (9.9115, -67.3538),
+    "LA GUAIRA": (10.5990, -66.9332),
+    "VARGAS": (10.5990, -66.9332),
+    "LARA": (10.0647, -69.3570),
+    "MERIDA": (8.5897, -71.1561),
+    "MIRANDA": (10.3445, -67.0433),
+    "MONAGAS": (9.7457, -63.1832),
+    "NUEVA ESPARTA": (11.0333, -63.8628),
+    "PORTUGUESA": (9.0418, -69.7421),
+    "SUCRE": (10.4539, -64.1826),
+    "TACHIRA": (7.7669, -72.2250),
+    "TRUJILLO": (9.3667, -70.4333),
+    "YARACUY": (10.3399, -68.7425),
+    "ZULIA": (10.6427, -71.6125),
+}
+
+
+def _normalizar_clave(texto: str) -> str:
+    if not texto:
+        return ""
+    sin_tildes = "".join(
+        c for c in unicodedata.normalize("NFD", str(texto))
+        if unicodedata.category(c) != "Mn"
+    )
+    return " ".join(sin_tildes.upper().split())
+
+
+_INDICE_ZONAS = {_normalizar_clave(k): v for k, v in COORDENADAS_ZONAS.items()}
+
+
+# ---------------------------------------------------------------------------
+# COORDENADAS DEL CATÁLOGO DE PAÍSES (mismo origen que database/scripts/cargaPaises.py)
+# ---------------------------------------------------------------------------
+# cargaPaises.py crea los estados y municipios del resto de países a partir de este dataset,
+# que también trae la latitud y longitud de cada uno. Aquí se reutiliza esa misma fuente.
+URL_DATASET_GEO = (
+    "https://raw.githubusercontent.com/dr5hn/"
+    "countries-states-cities-database/master/json/countries%2Bstates%2Bcities.json"
+)
+
+# Mismos países que carga cargaPaises.py (Venezuela usa las coordenadas propias de este archivo)
+PAISES_CATALOGO = {
+    "AG": "ANTIGUA Y BARBUDA", "AR": "ARGENTINA", "BS": "BAHAMAS", "BB": "BARBADOS",
+    "BZ": "BELICE", "BO": "BOLIVIA", "BR": "BRASIL", "CA": "CANADA", "CL": "CHILE",
+    "CO": "COLOMBIA", "CR": "COSTA RICA", "CU": "CUBA", "DM": "DOMINICA", "EC": "ECUADOR",
+    "SV": "EL SALVADOR", "US": "ESTADOS UNIDOS", "GD": "GRANADA", "GT": "GUATEMALA",
+    "GY": "GUYANA", "HT": "HAITI", "HN": "HONDURAS", "JM": "JAMAICA", "MX": "MEXICO",
+    "NI": "NICARAGUA", "PA": "PANAMA", "PY": "PARAGUAY", "PE": "PERU",
+    "DO": "REPUBLICA DOMINICANA", "KN": "SAN CRISTOBAL Y NIEVES",
+    "VC": "SAN VICENTE Y LAS GRANADINAS", "LC": "SANTA LUCIA", "SR": "SURINAM",
+    "TT": "TRINIDAD Y TOBAGO", "UY": "URUGUAY", "KR": "COREA DEL SUR",
+}
+
+# Archivo local donde se guardan las coordenadas la primera vez (luego ya no se descarga nada)
+RUTA_COORDENADAS = Path(__file__).resolve().parent.parent / "data" / "coordenadas_catalogo.json"
+
+
+def _clave_catalogo(texto: str) -> str:
+    """Normaliza igual que cargaPaises.py, para que los nombres coincidan con los de Supabase."""
+    return _normalizar_clave(texto)[:100]
+
+
+def _coord(lat, lon) -> Optional[List[float]]:
+    try:
+        return [round(float(lat), 6), round(float(lon), 6)]
+    except (TypeError, ValueError):
+        return None
+
+
+def generar_coordenadas_catalogo(ruta: Path = RUTA_COORDENADAS) -> dict:
+    """Descarga el dataset de cargaPaises.py y guarda solo las coordenadas de los países del catálogo."""
+    import requests
+
+    resp = requests.get(URL_DATASET_GEO, timeout=180)
+    resp.raise_for_status()
+
+    indice = {}
+    for pais in resp.json():
+        nombre_pais = PAISES_CATALOGO.get(pais.get("iso2"))
+        if not nombre_pais:
+            continue
+
+        nodo_pais = {"_": _coord(pais.get("latitude"), pais.get("longitude")), "estados": {}}
+        for estado in pais.get("states", []):
+            nombre_estado = _clave_catalogo(estado.get("name", ""))
+            if not nombre_estado:
+                continue
+
+            nodo_estado = {"_": _coord(estado.get("latitude"), estado.get("longitude")), "municipios": {}}
+            for ciudad in estado.get("cities", []):
+                nombre_muni = _clave_catalogo(ciudad.get("name", ""))
+                coord_muni = _coord(ciudad.get("latitude"), ciudad.get("longitude"))
+                if nombre_muni and coord_muni:
+                    nodo_estado["municipios"][nombre_muni] = coord_muni
+
+            nodo_pais["estados"][nombre_estado] = nodo_estado
+        indice[nombre_pais] = nodo_pais
+
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_text(json.dumps(indice, ensure_ascii=False), encoding="utf-8")
+    return indice
+
+
+@lru_cache(maxsize=1)
+def _indice_coordenadas() -> dict:
+    """Carga las coordenadas desde data/; si el archivo no existe, lo genera una sola vez."""
+    try:
+        if RUTA_COORDENADAS.exists():
+            return json.loads(RUTA_COORDENADAS.read_text(encoding="utf-8"))
+        return generar_coordenadas_catalogo()
+    except Exception:
+        return {}
+
+
+def obtener_coordenadas(zona: str, estado: str = "", pais: str = "") -> Tuple[Optional[float], Optional[float]]:
+    """Busca (lat, lon) de un municipio.
+
+    - Países del catálogo distintos de Venezuela: municipio -> estado -> país, con el dataset del catálogo.
+    - Venezuela (o sin país): catálogo manual de ciudades y, si no, coordenadas del estado.
+    """
+    clave_z = _normalizar_clave(zona)
+    clave_e = _normalizar_clave(estado)
+    clave_p = _normalizar_clave(pais)
+
+    if clave_p and clave_p != "VENEZUELA":
+        nodo_pais = _indice_coordenadas().get(clave_p)
+        if nodo_pais:
+            nodo_estado = nodo_pais["estados"].get(clave_e[:100])
+            if nodo_estado:
+                coord = nodo_estado["municipios"].get(clave_z[:100]) or nodo_estado["_"]
+                if coord:
+                    return (coord[0], coord[1])
+            if nodo_pais["_"]:
+                return (nodo_pais["_"][0], nodo_pais["_"][1])
+        return (None, None)
+
+    if clave_z in _INDICE_ZONAS:
+        return _INDICE_ZONAS[clave_z]
+
+    if clave_e in COORDENADAS_ESTADOS_VE:
+        return COORDENADAS_ESTADOS_VE[clave_e]
+
+    return (None, None)
+
+
+def calcular_distancia_haversine(
+    lat1: Optional[float],
+    lon1: Optional[float],
+    lat2: Optional[float],
+    lon2: Optional[float],
+    decimales: int = 2,
+) -> float:
+    """Calcula distancia en km entre dos puntos usando Haversine (R = 6371.0 km)."""
+    if any(v is None or pd.isna(v) for v in (lat1, lon1, lat2, lon2)):
+        return 0.0
+
+    radio_tierra_km = 6371.0
+    phi1, phi2 = math.radians(float(lat1)), math.radians(float(lat2))
+    dphi = math.radians(float(lat2) - float(lat1))
+    dlambda = math.radians(float(lon2) - float(lon1))
+
+    a = (
+        math.sin(dphi / 2) ** 2
+        + math.cos(phi1) * math.cos(phi2) * math.sin(dlambda / 2) ** 2
+    )
+    c = 2 * math.atan2(math.sqrt(a), math.sqrt(1 - a))
+    return round(radio_tierra_km * c, decimales)
+
+
+def calcular_ratio_tiempo_distancia(
+    df: pd.DataFrame,
+    col_zona: str = "municipio",
+    col_tiempo: str = "tiempo_real_h",
+    col_distancia: str = "distancia_km",
+    col_salida: str = "ratio_tiempo_dist_h_km",
+) -> pd.DataFrame:
+    if df.empty:
+        return pd.DataFrame(columns=[col_zona, col_salida])
+
+    df_val = df.copy()
+    df_val[col_tiempo] = pd.to_numeric(df_val[col_tiempo], errors="coerce")
+    df_val[col_distancia] = pd.to_numeric(df_val[col_distancia], errors="coerce")
+    df_val = df_val[
+        df_val[col_zona].notna()
+        & df_val[col_tiempo].notna()
+        & df_val[col_distancia].notna()
+        & (df_val[col_distancia] > 0)
+    ].copy()
+
+    if df_val.empty:
+        return pd.DataFrame(columns=[col_zona, col_salida])
+
+    df_val[col_salida] = df_val[col_tiempo] / df_val[col_distancia]
+    return (
+        df_val.groupby(col_zona, as_index=False)[col_salida]
+        .mean()
+        .round(4)
+        .sort_values(by=col_salida, ascending=False)
+        .reset_index(drop=True)
+    )
+
+
+def listar_zonas_sin_envios(
+    df_envios: pd.DataFrame,
+    zonas_catalogo: Optional[Iterable[str]] = None,
+    col_zona: str = "municipio_destino",
+    col_total: Optional[str] = None,
+) -> List[str]:
+    if col_total and col_total in df_envios.columns and col_zona in df_envios.columns:
+        return (
+            df_envios[pd.to_numeric(df_envios[col_total], errors="coerce").fillna(0) == 0][col_zona]
+            .dropna()
+            .astype(str)
+            .unique()
+            .tolist()
+        )
+
+    catalogo = list(zonas_catalogo) if zonas_catalogo is not None else list(COORDENADAS_ZONAS.keys())
+    if df_envios.empty or col_zona not in df_envios.columns:
+        return catalogo
+
+    zonas_activas = set(df_envios[col_zona].dropna().astype(str).str.strip())
+    return [z for z in catalogo if z.strip() not in zonas_activas]
+
+
+if __name__ == "__main__":
+    # Genera (o regenera) data/coordenadas_catalogo.json:  python -m src.geo_utils
+    indice = generar_coordenadas_catalogo()
+    total = sum(len(e["municipios"]) for p in indice.values() for e in p["estados"].values())
+    print(f"Coordenadas guardadas: {len(indice)} países, {total} municipios -> {RUTA_COORDENADAS}")
+
+
+=== src\maps.py ===
+import folium
+from folium.plugins import HeatMap
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+
+
+def crear_heatmap_folium(df_zonas, columna_peso="total_envios"):
+    """Preguntas 1, 2 y 3: Mapa de calor con OpenStreetMap en modo oscuro (sin API key)."""
+    if df_zonas is None or df_zonas.empty:
+        mapa = folium.Map(location=[10.48, -66.90], zoom_start=5, tiles="OpenStreetMap")
+    else:
+        df_valid = df_zonas.dropna(subset=["lat", "lon"]).copy()
+        if df_valid.empty:
+            mapa = folium.Map(location=[10.48, -66.90], zoom_start=5, tiles="OpenStreetMap")
+        else:
+            centro = [df_valid["lat"].mean(), df_valid["lon"].mean()]
+            mapa = folium.Map(location=centro, zoom_start=4, tiles="OpenStreetMap")
+
+            # Capa de calor optimizada (hasta 800 zonas de mayor intensidad)
+            df_activos = df_valid[df_valid[columna_peso] > 0].nlargest(800, columna_peso)
+            if not df_activos.empty:
+                heat_data = df_activos[["lat", "lon", columna_peso]].values.tolist()
+                HeatMap(heat_data, radius=26, blur=18, max_zoom=10).add_to(mapa)
+
+            # Marcadores detallados (Top 50 activas + hasta 20 zonas en 0 para no sobrecargar el DOM)
+            top_marcadores = pd.concat(
+                [
+                    df_valid[df_valid["total_envios"] > 0].nlargest(50, "total_envios"),
+                    df_valid[df_valid["total_envios"] == 0].head(20),
+                ],
+                ignore_index=True,
+            )
+
+            for _, row in top_marcadores.iterrows():
+                sin_envios = row["total_envios"] == 0
+                color = "#64748B" if sin_envios else "#38BDF8"
+                popup_txt = (
+                    f"<div style='font-family: sans-serif; font-size: 12px; color: #0F172A;'>"
+                    f"<b>{row['municipio']} ({row['estado']})</b><br>"
+                    f"Fuente: <b>{row['fuente']}</b><br>"
+                    f"Envíos: <b>{int(row['total_envios']):,}</b><br>"
+                    f"Ratio tiempo/dist: {row['ratio_tiempo_dist_h_km']:.3f} h/km<br>"
+                    f"Retrasos: {row['pct_retraso']:.1f}%"
+                    f"</div>"
+                )
+                folium.CircleMarker(
+                    location=[row["lat"], row["lon"]],
+                    radius=6 if sin_envios else 8,
+                    color=color,
+                    fill=True,
+                    fill_color=color,
+                    fill_opacity=0.9,
+                    popup=folium.Popup(popup_txt, max_width=240),
+                    tooltip=f"{row['municipio']} ({row['fuente']}): {int(row['total_envios']):,} envíos",
+                ).add_to(mapa)
+
+    estilo_oscuro = folium.Element(
+        """
+        <style>
+            .leaflet-tile-pane {
+                filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(90%);
+            }
+        </style>
+        """
+    )
+    mapa.get_root().html.add_child(estilo_oscuro)
+    return mapa
+
+
+def crear_mapa_retrasos_plotly(df_zonas):
+    """Pregunta 5: Mapa interactivo sobre OpenStreetMap (sin API key)."""
+    if df_zonas is None or df_zonas.empty:
+        fig = go.Figure()
+        fig.update_layout(
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            height=350,
+            annotations=[
+                dict(
+                    text="Sin datos geográficos para mostrar",
+                    xref="paper",
+                    yref="paper",
+                    showarrow=False,
+                    font=dict(color="#94A3B8", size=14),
+                )
+            ],
+        )
+        return fig
+
+    df_valid = df_zonas.dropna(subset=["lat", "lon"]).nlargest(150, "total_envios").copy()
+    centro = (
+        {"lat": df_valid["lat"].mean(), "lon": df_valid["lon"].mean()}
+        if not df_valid.empty
+        else {"lat": 10.48, "lon": -66.90}
+    )
+
+    fig = px.scatter_map(
+        df_valid,
+        lat="lat",
+        lon="lon",
+        size="total_envios",
+        color="pct_retraso",
+        hover_name="municipio",
+        hover_data={
+            "fuente": True,
+            "estado": True,
+            "total_envios": ":,",
+            "ratio_tiempo_dist_h_km": ":.3f",
+            "pct_retraso": ":.1f",
+            "lat": False,
+            "lon": False,
+        },
+        color_continuous_scale="YlOrRd",
+        size_max=32,
+        center=centro,
+        zoom=3.5,
+        map_style="open-street-map",
+        labels={
+            "pct_retraso": "% Retraso",
+            "total_envios": "Envíos",
+            "ratio_tiempo_dist_h_km": "Ratio (h/km)",
+            "fuente": "Fuente",
+            "estado": "Estado/Región",
+        },
+    )
+    fig.update_layout(
+        margin=dict(l=0, r=0, t=10, b=0),
+        paper_bgcolor="rgba(0,0,0,0)",
+        font=dict(family="sans-serif", color="#F1F5F9"),
+        height=420,
+    )
+    return fig
+
+=== src\motor_metricas.py ===
+import pandas as pd
+import numpy as np
+from src.geo_utils import COORDENADAS_ESTADOS_VE, _normalizar_clave
+
+COLS_ZONAS = [
+    "fuente",
+    "pais",
+    "estado",
+    "municipio",
+    "lat",
+    "lon",
+    "total_envios",
+    "distancia_prom_km",
+    "ratio_tiempo_dist_h_km",
+    "pct_retraso",
+]
+
+COLS_HORARIOS = ["fuente", "dia_semana", "dia_nombre", "hora", "total_envios"]
+
+COLS_TIEMPOS = [
+    "fuente",
+    "zona",
+    "total_envios",
+    "preparacion_prom_h",
+    "transporte_prom_h",
+    "eta_estimado_prom_h",
+    "duracion_real_prom_h",
+    "desviacion_prom_h",
+    "pct_retraso",
+]
+
+DIAS_SEMANA = {
+    0: "Lunes",
+    1: "Martes",
+    2: "Miércoles",
+    3: "Jueves",
+    4: "Viernes",
+    5: "Sábado",
+    6: "Domingo",
+}
+
+# Catálogo base de estados venezolanos para detectar zonas con 0 envíos en SkyTrack (Pregunta 2)
+CATALOGO_BASE_SKYTRACK = [
+    ("Distrito Capital", "Libertador"),
+    ("Miranda", "Chacao"),
+    ("Carabobo", "Valencia"),
+    ("Zulia", "Maracaibo"),
+    ("Lara", "Iribarren"),
+    ("Aragua", "Girardot"),
+    ("Anzoategui", "Simon Bolivar"),
+    ("Bolivar", "Caroni"),
+    ("Merida", "Libertador (Mérida)"),
+    ("Tachira", "San Cristobal"),
+    ("Nueva Esparta", "Marino"),
+    ("La Guaira", "Vargas"),
+]
+
+
+def calcular_metricas_zonas(df_maestro: pd.DataFrame) -> pd.DataFrame:
+    """Preguntas 1, 2, 3 y 5: volumen, zonas en 0, ratio tiempo/distancia y % retrasos."""
+    if df_maestro is None or df_maestro.empty:
+        return pd.DataFrame(columns=COLS_ZONAS)
+
+    df = df_maestro.copy()
+    df["ratio_fila"] = np.where(
+        df["distancia_km"] > 0,
+        df["duracion_real_h"] / df["distancia_km"],
+        np.nan,
+    )
+
+    agrupado = (
+        df.groupby(["fuente", "pais", "estado", "municipio"], as_index=False)
+        .agg(
+            lat=("lat", "mean"),
+            lon=("lon", "mean"),
+            total_envios=("duracion_real_h", "count"),
+            distancia_prom_km=("distancia_km", "mean"),
+            ratio_tiempo_dist_h_km=("ratio_fila", "mean"),
+            pct_retraso=("en_retraso", lambda s: float(s.mean()) * 100.0),
+        )
+    )
+
+    agrupado["distancia_prom_km"] = agrupado["distancia_prom_km"].fillna(0.0).round(2)
+    agrupado["ratio_tiempo_dist_h_km"] = agrupado["ratio_tiempo_dist_h_km"].fillna(0.0).round(4)
+    agrupado["pct_retraso"] = agrupado["pct_retraso"].fillna(0.0).round(2)
+
+    # Pregunta 2: añadir zonas de referencia de Venezuela con 0 envíos para SkyTrack
+    if "SkyTrack" in agrupado["fuente"].values:
+        activos_st = set(
+            _normalizar_clave(e)
+            for e in agrupado.loc[agrupado["fuente"] == "SkyTrack", "estado"]
+        )
+        filas_cero = []
+        for edo, muni in CATALOGO_BASE_SKYTRACK:
+            clave_e = _normalizar_clave(edo)
+            if clave_e not in activos_st and clave_e in COORDENADAS_ESTADOS_VE:
+                lat_e, lon_e = COORDENADAS_ESTADOS_VE[clave_e]
+                filas_cero.append({
+                    "fuente": "SkyTrack",
+                    "pais": "Venezuela",
+                    "estado": edo,
+                    "municipio": muni,
+                    "lat": lat_e,
+                    "lon": lon_e,
+                    "total_envios": 0,
+                    "distancia_prom_km": 0.0,
+                    "ratio_tiempo_dist_h_km": 0.0,
+                    "pct_retraso": 0.0,
+                })
+        if filas_cero:
+            agrupado = pd.concat([agrupado, pd.DataFrame(filas_cero)], ignore_index=True)
+
+    return agrupado[COLS_ZONAS].sort_values("total_envios", ascending=False).reset_index(drop=True)
+
+
+def calcular_patrones_horarios(df_maestro: pd.DataFrame) -> pd.DataFrame:
+    """Pregunta 4: concentración de envíos por día de la semana y hora."""
+    if df_maestro is None or df_maestro.empty:
+        return pd.DataFrame(columns=COLS_HORARIOS)
+
+    df = df_maestro.dropna(subset=["fecha_compra"]).copy()
+    if df.empty:
+        return pd.DataFrame(columns=COLS_HORARIOS)
+
+    df["dia_semana"] = df["fecha_compra"].dt.dayofweek
+    df["dia_nombre"] = df["dia_semana"].map(DIAS_SEMANA)
+    df["hora"] = df["fecha_compra"].dt.hour
+
+    agrupado = (
+        df.groupby(["fuente", "dia_semana", "dia_nombre", "hora"], as_index=False)
+        .size()
+        .rename(columns={"size": "total_envios"})
+    )
+    return agrupado[COLS_HORARIOS].sort_values(["fuente", "dia_semana", "hora"]).reset_index(drop=True)
+
+
+def calcular_tiempos_logisticos(df_maestro: pd.DataFrame) -> pd.DataFrame:
+    """Preguntas 5, 6 y 7: preparación vs. transporte, ETA prometido vs. real y desviación."""
+    if df_maestro is None or df_maestro.empty:
+        return pd.DataFrame(columns=COLS_TIEMPOS)
+
+    agrupado = (
+        df_maestro.groupby(["fuente", "estado"], as_index=False)
+        .agg(
+            total_envios=("duracion_real_h", "count"),
+            preparacion_prom_h=("preparacion_h", "mean"),
+            transporte_prom_h=("transporte_h", "mean"),
+            eta_estimado_prom_h=("eta_estimado_h", "mean"),
+            duracion_real_prom_h=("duracion_real_h", "mean"),
+            desviacion_prom_h=("desviacion_h", "mean"),
+            pct_retraso=("en_retraso", lambda s: float(s.mean()) * 100.0),
+        )
+        .rename(columns={"estado": "zona"})
+    )
+
+    for col in [
+        "preparacion_prom_h",
+        "transporte_prom_h",
+        "eta_estimado_prom_h",
+        "duracion_real_prom_h",
+        "desviacion_prom_h",
+        "pct_retraso",
+    ]:
+        agrupado[col] = agrupado[col].fillna(0.0).round(2)
+
+    return agrupado[COLS_TIEMPOS].sort_values("total_envios", ascending=False).reset_index(drop=True)
+
+=== src\operations_provider.py ===
+import os
+from datetime import datetime
+import pandas as pd
+import streamlit as st
+
+from database.databaseOT import (
+    get_client,
+    norm,
+    minutos_a_dhms,
+    listar_paises,
+    listar_estados,
+    listar_municipios,
+    crear_usuario,
+    iniciar_sesion,
+    crear_vehiculo,
+    listar_vehiculos,
+    actualizar_estado_vehiculo as db_actualizar_estado_vehiculo,
+    calcular_eta_politica,
+    crear_envio,
+    listar_envios,
+    actualizar_estado_envio,
+)
+def formatear_dhms(minutos) -> str:
+    """Convierte minutos al formato '0d 00h 00m 00s' usando minutos_a_dhms."""
+    desglose = minutos_a_dhms(minutos)
+    return desglose["texto"] if desglose else "N/A"
+
+TOKEN_OPERADOR = os.getenv("TOKEN_OPERADOR", "SKYTRACK2026")
+UMBRAL_EXTRAVIO_MIN = 180.0
+
+ESTADOS_VEHICULO = ["DISPONIBLE", "EN CAMINO", "RETORNANDO", "MANTENIMIENTO", "EXTRAVIADO"]
+TIPOS_VEHICULO = ["DRON", "MOTO", "FURGONETA", "CAMION"]
+
+
+def _ahora_compatible(dt_ref: datetime) -> datetime:
+    """Devuelve datetime.now() alineado con la zona horaria de dt_ref."""
+    if dt_ref.tzinfo is not None:
+        return datetime.now(dt_ref.tzinfo)
+    return datetime.now()
+
+
+def calcular_minutos_transcurridos(tiempo_salida_raw) -> float | None:
+    if not tiempo_salida_raw:
+        return None
+    try:
+        salida_dt = datetime.fromisoformat(str(tiempo_salida_raw).replace("Z", "+00:00"))
+        ahora = _ahora_compatible(salida_dt)
+        return max(0.0, (ahora - salida_dt).total_seconds() / 60.0)
+    except Exception:
+        return None
+
+
+# ==============================================================================
+# CATÁLOGO GEOGRÁFICO (CACHEADO DESDE SUPABASE)
+# ==============================================================================
+@st.cache_data(ttl=600, show_spinner=False)
+def obtener_paises() -> list[str]:
+    try:
+        return listar_paises()
+    except Exception:
+        return []
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def obtener_estados(pais: str) -> list[str]:
+    if not pais:
+        return []
+    try:
+        return listar_estados(pais)
+    except Exception:
+        return []
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def obtener_municipios(pais: str, estado: str) -> list[str]:
+    if not pais or not estado:
+        return []
+    try:
+        return listar_municipios(pais, estado)
+    except Exception:
+        return []
+
+
+# ==============================================================================
+# AUTENTICACIÓN Y USUARIOS (SUPABASE)
+# ==============================================================================
+def autenticar_usuario(rol: str, user_id: str, contrasena: str, token: str = "") -> tuple[bool, str, dict | None]:
+    rol_norm = norm(rol)
+    if rol_norm == "OPERADOR" and token.strip() != TOKEN_OPERADOR:
+        return False, "Acceso denegado: Token de seguridad empresarial incorrecto.", None
+
+    try:
+        usuario = iniciar_sesion(user_id, contrasena)
+    except Exception as e:
+        return False, f"Error de conexión con Supabase: {e}", None
+
+    if not usuario:
+        return False, "ID de usuario o contraseña incorrectos.", None
+
+    if norm(usuario.get("rol")) != rol_norm:
+        return False, f"Esta cuenta tiene rol '{usuario.get('rol')}', no '{rol_norm}'.", None
+
+    perfil = {
+        "id": usuario["id_usuario"],
+        "nombre": usuario["nombre"],
+        "rol": "Operador" if rol_norm == "OPERADOR" else "Cliente",
+        "pais": usuario.get("nombre_pais") or "VENEZUELA",
+        "estado": usuario.get("nombre_estado") or "",
+        "municipio": usuario.get("nombre_municipio") or "",
+        "direccion": usuario.get("direccion") or "",
+    }
+    return True, f"Bienvenido/a, {perfil['nombre']}", perfil
+
+
+def registrar_cliente(
+    user_id: str,
+    nombre: str,
+    contrasena: str,
+    pais: str,
+    estado: str,
+    municipio: str,
+    direccion: str,
+) -> tuple[bool, str]:
+    if not user_id.strip() or not nombre.strip() or not contrasena or not direccion.strip():
+        return False, "Completa todos los campos obligatorios."
+    try:
+        creado = crear_usuario(
+            id_usuario=user_id,
+            nombre=nombre,
+            password=contrasena,
+            rol="CLIENTE",
+            pais=pais,
+            estado=estado,
+            municipio=municipio,
+            direccion=direccion,
+        )
+        return True, f"Cliente '{creado['nombre']}' ({creado['id_usuario']}) registrado en Supabase."
+    except Exception as e:
+        return False, f"No se pudo registrar el cliente: {e}"
+
+
+def registrar_operador(user_id: str, nombre: str, contrasena: str, token: str) -> tuple[bool, str]:
+    if token.strip() != TOKEN_OPERADOR:
+        return False, "Token de Seguridad Empresarial inválido."
+    if not user_id.strip() or not nombre.strip() or not contrasena:
+        return False, "Completa todos los campos obligatorios."
+    try:
+        creado = crear_usuario(
+            id_usuario=user_id,
+            nombre=nombre,
+            password=contrasena,
+            rol="OPERADOR",
+        )
+        return True, f"Operador '{creado['nombre']}' ({creado['id_usuario']}) registrado en Supabase."
+    except Exception as e:
+        return False, f"No se pudo registrar el operador: {e}"
+
+
+def listar_clientes() -> list[dict]:
+    try:
+        client = get_client()
+        resp = (
+            client.table("usuarios")
+            .select("id_usuario, nombre, nombre_pais, nombre_estado, nombre_municipio, direccion")
+            .eq("rol", "CLIENTE")
+            .order("id_usuario")
+            .execute()
+        )
+        return resp.data or []
+    except Exception:
+        return []
+
+
+# ==============================================================================
+# FLOTA DE VEHÍCULOS (SUPABASE)
+# ==============================================================================
+def obtener_flota() -> list[dict]:
+    try:
+        return listar_vehiculos()
+    except Exception:
+        return []
+
+
+def agregar_vehiculo(placa: str, tipo_vehiculo: str, modelo: str, estado_operativo: str = "DISPONIBLE") -> tuple[bool, str]:
+    if not placa.strip() or not modelo.strip():
+        return False, "Completa la placa/matrícula y el modelo de la unidad."
+    try:
+        nuevo = crear_vehiculo(
+            placa=placa,
+            tipo_vehiculo=tipo_vehiculo,
+            modelo=modelo,
+            estado_operativo=estado_operativo,
+        )
+        return True, f"Unidad #{nuevo['id_vehiculo']} [{nuevo['placa']}] ({nuevo['tipo_vehiculo']}) registrada en Supabase."
+    except Exception as e:
+        return False, f"No se pudo registrar la unidad: {e}"
+
+
+def actualizar_estado_vehiculo(id_vehiculo: int, nuevo_estado: str) -> tuple[bool, str]:
+    try:
+        db_actualizar_estado_vehiculo(int(id_vehiculo), nuevo_estado)
+        return True, f"Estado de unidad #{id_vehiculo} actualizado a {norm(nuevo_estado)}."
+    except Exception as e:
+        return False, f"Error actualizando unidad #{id_vehiculo}: {e}"
+
+
+# ==============================================================================
+# ENVÍOS, ETA Y CONTROL OPERATIVO (SUPABASE)
+# ==============================================================================
+def obtener_envios(id_cliente: str | None = None, estado_envio: str | None = None) -> list[dict]:
+    try:
+        return listar_envios(estado_envio=estado_envio, id_cliente=id_cliente)
+    except Exception:
+        return []
+
+
+def estimar_eta_ruta(
+    id_vehiculo: int | None,
+    pais_orig: str,
+    edo_orig: str,
+    muni_orig: str,
+    pais_dest: str,
+    edo_dest: str,
+    muni_dest: str,
+) -> float:
+    try:
+        veh_id = id_vehiculo
+        if veh_id is None:
+            flota = obtener_flota()
+            if not flota:
+                return 120.0
+            veh_id = flota[0]["id_vehiculo"]
+
+        return calcular_eta_politica(
+            id_vehiculo=int(veh_id),
+            pais_origen=pais_orig,
+            estado_origen=edo_orig,
+            municipio_origen=muni_orig,
+            pais_destino=pais_dest,
+            estado_destino=edo_dest,
+            municipio_destino=muni_dest,
+        )
+    except Exception:
+        return 120.0
+
+
+def despachar_envio(
+    id_cliente: str,
+    id_vehiculo: int,
+    pais_orig: str,
+    edo_orig: str,
+    muni_orig: str,
+    pais_dest: str,
+    edo_dest: str,
+    muni_dest: str,
+    distancia_km: float,
+) -> tuple[bool, str]:
+    try:
+        nuevo = crear_envio(
+            id_cliente=id_cliente,
+            id_vehiculo=int(id_vehiculo),
+            pais_origen=pais_orig,
+            estado_origen=edo_orig,
+            municipio_origen=muni_orig,
+            pais_destino=pais_dest,
+            estado_destino=edo_dest,
+            municipio_destino=muni_dest,
+            distancia=float(distancia_km),
+            eta_estimado_min=0,
+            tiempo_salida=datetime.now().isoformat(),
+            tiempo_entrega=None,
+            estado_envio="EN CAMINO",
+        )
+        db_actualizar_estado_vehiculo(int(id_vehiculo), "EN CAMINO")
+        return (
+            True,
+            f"Envío #{nuevo['id_envio']} despachado en Supabase (Unidad #{id_vehiculo}). "
+            f"ETA asignado: {nuevo.get('eta_estimado_min')} min.",
+        )
+    except Exception as e:
+        return False, f"Error al despachar envío: {e}"
+
+
+def confirmar_recepcion_cliente(id_envio: int) -> tuple[bool, str]:
+    try:
+        actualizado = actualizar_estado_envio(int(id_envio), "ENTREGADO")
+        id_veh = actualizado.get("id_vehiculo")
+        if id_veh is not None:
+            db_actualizar_estado_vehiculo(int(id_veh), "RETORNANDO")
+        dur = actualizado.get("duracion_real_min")
+        return (
+            True,
+            f"Envío #{id_envio} marcado como ENTREGADO ({dur} min). "
+            f"La unidad #{id_veh} cambió a estado RETORNANDO.",
+        )
+    except Exception as e:
+        return False, f"No se pudo confirmar la recepción: {e}"
+
+
+def confirmar_retorno_base() -> tuple[int, str]:
+    try:
+        retornando = listar_vehiculos(estado_operativo="RETORNANDO")
+        if not retornando:
+            return 0, "No hay unidades en estado RETORNANDO en este momento."
+        for v in retornando:
+            db_actualizar_estado_vehiculo(int(v["id_vehiculo"]), "DISPONIBLE")
+        return len(retornando), f"{len(retornando)} unidad(es) recibida(s) en base y marcadas como DISPONIBLE."
+    except Exception as e:
+        return 0, f"Error al confirmar retorno: {e}"
+
+
+def verificar_extraviados(umbral_min: float = UMBRAL_EXTRAVIO_MIN) -> list[str]:
+    alertas = []
+    try:
+        en_camino = listar_envios(estado_envio="EN CAMINO")
+        for env in en_camino:
+            min_trans = calcular_minutos_transcurridos(env.get("tiempo_salida"))
+            if min_trans is not None and min_trans > umbral_min:
+                actualizar_estado_envio(int(env["id_envio"]), "EXTRAVIADO")
+                if env.get("id_vehiculo") is not None:
+                    db_actualizar_estado_vehiculo(int(env["id_vehiculo"]), "EXTRAVIADO")
+                alertas.append(
+                    f"Envío #{env['id_envio']} (Unidad #{env['id_vehiculo']}) marcado como EXTRAVIADO "
+                    f"({min_trans:.1f} min > {umbral_min:.0f} min)."
+                )
+    except Exception as e:
+        alertas.append(f"Error al verificar extravíos: {e}")
+    return alertas
+
+
+def obtener_promedios_eta_historicos() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Calcula promedios históricos reales por Estado y Municipio desde envíos ENTREGADOS."""
+    entregados = obtener_envios(estado_envio="ENTREGADO")
+    if not entregados:
+        return pd.DataFrame(), pd.DataFrame()
+
+    df = pd.DataFrame(entregados)
+    df["duracion_real_min"] = pd.to_numeric(df["duracion_real_min"], errors="coerce")
+    df = df.dropna(subset=["duracion_real_min"])
+    if df.empty:
+        return pd.DataFrame(), pd.DataFrame()
+
+    df_edos = (
+        df.groupby("estado_destino", as_index=False)
+        .agg(
+            Promedio_min=("duracion_real_min", "mean"),
+            Entregas=("id_envio", "count"),
+        )
+        .rename(columns={"estado_destino": "Estado", "Promedio_min": "Promedio (min)"})
+    )
+    df_edos["Promedio (min)"] = df_edos["Promedio (min)"].round(2)
+
+    df_munis = (
+        df.groupby(["municipio_destino", "estado_destino"], as_index=False)
+        .agg(
+            Promedio_min=("duracion_real_min", "mean"),
+            Entregas=("id_envio", "count"),
+        )
+        .rename(
+            columns={
+                "municipio_destino": "Municipio",
+                "estado_destino": "Estado",
+                "Promedio_min": "Promedio (min)",
+            }
+        )
+    )
+    df_munis["Promedio (min)"] = df_munis["Promedio (min)"].round(2)
+    return df_edos, df_munis
+
+=== tests\test_etl.py ===
+import pandas as pd
+from src.etl_limpieza import COLUMNAS_MAESTRAS, _finalizar_esquema, _normalizar_ciudad
+
+
+def test_normalizacion_ciudades():
+    assert _normalizar_ciudad("  sao paulo ", "SP") == "São Paulo"
+    assert _normalizar_ciudad("BOGOTA", "Cundinamarca") == "Bogotá"
+    assert _normalizar_ciudad("LIBERTADOR", "DISTRITO CAPITAL") == "Libertador"
+    assert _normalizar_ciudad("LIBERTADOR", "MERIDA") == "Libertador (Mérida)"
+
+
+def test_finalizar_esquema_filtros_y_metricas():
+    df_crudo = pd.DataFrame({
+        "fuente": ["Olist", "Olist", "SkyTrack"],
+        "pais": ["Brasil", "Brasil", "Venezuela"],
+        "estado": ["SP", "SP", "Distrito Capital"],
+        "municipio": ["São Paulo", "São Paulo", "Libertador"],
+        "lat": [None, None, None],
+        "lon": [None, None, None],
+        "distancia_km": [45.0, 10.0, 9.4],
+        "fecha_compra": ["2026-10-01 08:00:00", "2026-10-01 08:00:00", "2026-11-20 09:00:00"],
+        "preparacion_h": [2.0, -4.0, 0.0],   # La fila 2 tiene tiempo negativo: debe borrarse
+        "transporte_h": [10.0, 5.0, 0.53],
+        "eta_estimado_h": [10.0, 10.0, 0.58],
+        "duracion_real_h": [12.0, 5.0, 0.53],
+    })
+
+    limpio = _finalizar_esquema(df_crudo)
+
+    assert list(limpio.columns) == COLUMNAS_MAESTRAS
+    assert len(limpio) == 2
+    assert not limpio[["lat", "lon"]].isna().any().any()
+
+    # Fila 0: 12h real vs 10h ETA -> +2.0h de retraso
+    assert limpio.loc[0, "desviacion_h"] == 2.0
+    assert bool(limpio.loc[0, "en_retraso"]) is True
+
+    # Fila 1: 0.53h real vs 0.58h ETA -> -0.05h (entregado a tiempo)
+    assert limpio.loc[1, "desviacion_h"] == -0.05
+    assert bool(limpio.loc[1, "en_retraso"]) is False
+
+
+if __name__ == "__main__":
+    test_normalizacion_ciudades()
+    test_finalizar_esquema_filtros_y_metricas()
+    print("Todas las pruebas del ETL pasaron correctamente.")

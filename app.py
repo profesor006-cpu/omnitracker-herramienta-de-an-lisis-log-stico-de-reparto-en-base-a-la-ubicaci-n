@@ -142,6 +142,11 @@ st.markdown(
             border-color: #334155 !important;
             border-radius: 12px;
         }
+        
+        [data-stale="true"] {
+            opacity: 1 !important;
+            transition: none !important;
+        }
     </style>
     """,
     unsafe_allow_html=True,
@@ -380,6 +385,38 @@ def render_panel_cliente(cliente: dict):
 # ==============================================================================
 # VISTA 3: PANEL DE OPERADOR / ADMIN (ANALÍTICA REAL + OPERACIONES SUPABASE)
 # ==============================================================================
+@st.fragment
+def _render_tarjeta_heatmap(df_zonas: pd.DataFrame, fuente_sel: str, pais_sel: str):
+    with st.container(border=True):
+        c_head, c_ctrl = st.columns([1.2, 1.8])
+        with c_head:
+            st.markdown("#### Mapa de Calor Operativo")
+            st.caption("Cian: zonas activas • Gris: zonas de referencia con 0 envíos.")
+        with c_ctrl:
+            metrica_mapa = st.radio(
+                "Indicador de intensidad del mapa:",
+                options=["total_envios", "ratio_tiempo_dist_h_km", "pct_retraso"],
+                format_func=lambda x: {
+                    "total_envios": "Volumen de envíos (P1 / P2)",
+                    "ratio_tiempo_dist_h_km": "Ratio tiempo / distancia (P3)",
+                    "pct_retraso": "Porcentaje de retrasos (P5)",
+                }[x],
+                horizontal=True,
+            )
+
+        col_mapa, col_rank = st.columns([1.25, 1])
+        with col_mapa:
+            with st.spinner("Cargando mapa de calor..."):
+                st_folium(
+                    crear_heatmap_folium(df_zonas, metrica_mapa),
+                    use_container_width=True,
+                    height=430,
+                    returned_objects=[],
+                    key=f"heatmap_{fuente_sel}_{pais_sel}_{metrica_mapa}",
+                )
+        with col_rank:
+            st.pyplot(plot_ranking_zonas(df_zonas), use_container_width=True)
+
 def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
     render_banner(
         f"Operador activo: {operador['nombre']} • Control de flota en Supabase y analítica comparada",
@@ -436,28 +473,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
         ])
 
         with sub1:
-            with st.container(border=True):
-                c_head, c_ctrl = st.columns([1.2, 1.8])
-                with c_head:
-                    st.markdown("#### Mapa de Calor Operativo")
-                    st.caption("Cian: zonas activas • Gris: zonas de referencia con 0 envíos.")
-                with c_ctrl:
-                    metrica_mapa = st.radio(
-                        "Indicador de intensidad del mapa:",
-                        options=["total_envios", "ratio_tiempo_dist_h_km", "pct_retraso"],
-                        format_func=lambda x: {
-                            "total_envios": "Volumen de envíos (P1 / P2)",
-                            "ratio_tiempo_dist_h_km": "Ratio tiempo / distancia (P3)",
-                            "pct_retraso": "Porcentaje de retrasos (P5)",
-                        }[x],
-                        horizontal=True,
-                    )
-
-                col_mapa, col_rank = st.columns([1.25, 1])
-                with col_mapa:
-                    st_folium(crear_heatmap_folium(df_zonas, metrica_mapa), use_container_width=True, height=430)
-                with col_rank:
-                    st.pyplot(plot_ranking_zonas(df_zonas), use_container_width=True)
+            _render_tarjeta_heatmap(df_zonas, fuente_sel, pais_sel)
 
             with st.container(border=True):
                 st.markdown("#### Impacto de Retrasos y Volumen por Ubicación (P5)")
@@ -769,6 +785,9 @@ usuario_actual = st.session_state.get("usuario_actual")
 if not usuario_actual:
     render_login_registro()
 else:
+    fuente_sel = "Todas"
+    pais_sel = "Todos"
+
     with st.sidebar:
         st.markdown(f"### 👤 {usuario_actual['nombre']}")
         st.caption(f"Rol: **{usuario_actual['rol']}** • ID: `{usuario_actual['id']}`")
@@ -779,7 +798,7 @@ else:
         st.divider()
         if usuario_actual["rol"] == "Operador":
             st.markdown("### Filtros Analíticos")
-            if st.button("🔄 Actualizar Datos", use_container_width=True):
+            if st.button("🔄 Actualizar Datos", use_container_width=True, key="btn_refrescar_operador"):
                 limpiar_cache_analitica()
                 st.rerun()
 
@@ -798,11 +817,19 @@ else:
                     st.caption(f"• **{f_nom}:** {cant:,} envíos limpios")
             else:
                 st.caption("Sin datos analíticos cargados todavía.")
-        else:
+
+        elif usuario_actual["rol"] == "Cliente":
+            st.markdown("### Panel de Cliente")
+            if st.button("🔄 Actualizar Datos", use_container_width=True, key="btn_refrescar_cliente"):
+                limpiar_cache_analitica()
+                st.rerun()
+
+            st.divider()
             st.markdown("**Ubicación de Entrega**")
             st.caption(f"{usuario_actual['municipio']}, {usuario_actual['estado']} ({usuario_actual['pais']})")
             st.caption(usuario_actual["direccion"])
 
+    # Contenido de la página principal (fuera de with st.sidebar)
     if usuario_actual["rol"] == "Cliente":
         render_panel_cliente(usuario_actual)
     else:

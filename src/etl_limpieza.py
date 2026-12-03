@@ -79,12 +79,16 @@ def _finalizar_esquema(df: pd.DataFrame) -> pd.DataFrame:
     for col in cols_numericas:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    # Rellenar lat/lon faltantes usando municipio + respaldo por estado
+    # Rellenar lat/lon faltantes usando municipio + estado + país
     sin_coords = df["lat"].isna() | df["lon"].isna()
     if sin_coords.any():
         coords = [
-            obtener_coordenadas(m, e)
-            for m, e in zip(df.loc[sin_coords, "municipio"], df.loc[sin_coords, "estado"])
+            obtener_coordenadas(m, e, p)
+            for m, e, p in zip(
+                df.loc[sin_coords, "municipio"],
+                df.loc[sin_coords, "estado"],
+                df.loc[sin_coords, "pais"],
+            )
         ]
         df.loc[sin_coords, "lat"] = np.array(
             [np.nan if c[0] is None else float(c[0]) for c in coords],
