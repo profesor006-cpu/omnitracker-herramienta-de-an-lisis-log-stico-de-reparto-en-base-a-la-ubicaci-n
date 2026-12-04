@@ -2,27 +2,33 @@ import hashlib
 import hmac
 import os
 from datetime import datetime
+from pathlib import Path
+
 from dotenv import load_dotenv
 import pandas as pd
 from supabase import Client, create_client
 
-load_dotenv()
+_ENV_RUTA_LOCAL = Path(__file__).resolve().parent / ".env"
+if _ENV_RUTA_LOCAL.exists():  # Valida si existe .env en database/ para cargar sus variables
+    load_dotenv(_ENV_RUTA_LOCAL)
+else:  # Si no está ahí, busca .env en la ruta de trabajo actual
+    load_dotenv()
 
 
 def norm(valor):
-    if not valor:
+    if not valor:  # Valida si el valor está vacío o es None para devolver cadena vacía
         return ""
     return " ".join(str(valor).strip().upper().split())
 
 
 # Convierte fechas/horas a string ISO o a None si vienen vacías o como texto "None"/"null"
 def _normalizar_fecha_iso(valor):
-    if valor is None:
+    if valor is None:  # Valida si es None para guardar NULL en base de datos
         return None
-    if hasattr(valor, "isoformat"):
+    if hasattr(valor, "isoformat"):  # Valida si es fecha/hora para convertirla a formato ISO
         return valor.isoformat()
     texto = str(valor).strip()
-    if not texto or texto.lower() in ("none", "null", "nan"):
+    if not texto or texto.lower() in ("none", "null", "nan"):  # Valida texto vacío o nulo para devolver None
         return None
     return texto
 
@@ -31,8 +37,7 @@ def get_client():
     url_supabase = os.getenv("SUPABASE_URL")
     clave_supabase = os.getenv("SUPABASE_KEY")
 
-    # Sin credenciales en .env no se puede inicializar el cliente de Supabase
-    if not url_supabase or not clave_supabase:
+    if not url_supabase or not clave_supabase:  # Valida que existan credenciales antes de conectar a Supabase
         raise ValueError("Faltan SUPABASE_URL o SUPABASE_KEY en el archivo .env")
 
     return create_client(url_supabase, clave_supabase)
@@ -40,7 +45,7 @@ def get_client():
 
 # Convierte minutos a un dict y texto en formato días, horas, minutos y segundos
 def minutos_a_dhms(minutos):
-    if minutos is None or pd.isna(minutos):
+    if minutos is None or pd.isna(minutos):  # Valida si el valor es nulo o NaN para no formatear
         return None
 
     total_segundos = max(0, int(round(float(minutos) * 60)))
@@ -134,8 +139,7 @@ def hashear_password(password_plana):
 
 
 def verificar_password(password_plana, password_guardada):
-    # Rechaza formatos corruptos o sin sal antes de hacer split/fromhex
-    if not password_guardada or "$" not in password_guardada:
+    if not password_guardada or "$" not in password_guardada:  # Valida formato sal$hash para evitar errores al dividir
         return False
 
     pista_guardada_hex, huella_guardada_hex = password_guardada.split("$", 1)
@@ -160,7 +164,7 @@ def crear_usuario(
     cliente_bd = client or get_client()
     rol_normalizado = norm(rol)
 
-    if rol_normalizado not in ("OPERADOR", "CLIENTE"):
+    if rol_normalizado not in ("OPERADOR", "CLIENTE"):  # Valida que el rol sea OPERADOR o CLIENTE
         raise ValueError(f"Rol inválido: {rol}. Solo se permite OPERADOR o CLIENTE.")
 
     pais_normalizado = None
@@ -168,23 +172,21 @@ def crear_usuario(
     municipio_normalizado = None
     direccion_normalizada = None
 
-    # Solo los clientes requieren validar ubicación de entrega en el catálogo
-    if rol_normalizado == "CLIENTE":
+    if rol_normalizado == "CLIENTE":  # Valida y normaliza ubicación solo si el usuario es CLIENTE
         pais_normalizado = norm(pais) or None
         estado_normalizado = norm(estado) or None
         municipio_normalizado = norm(municipio) or None
         direccion_normalizada = norm(direccion) or None
 
-        if any(
+        if any(  # Valida si se envió al menos un dato de ubicación
             campo is not None
             for campo in (pais_normalizado, estado_normalizado, municipio_normalizado)
         ):
-            # Evita guardar ubicaciones incompletas si faltó algún nivel geográfico
-            if not (pais_normalizado and estado_normalizado and municipio_normalizado):
+            if not (pais_normalizado and estado_normalizado and municipio_normalizado):  # Exige país, estado y municipio completos
                 raise ValueError(
                     "Si envías ubicación, debes indicar país, estado y municipio completos."
                 )
-            if not validar_ubicacion(
+            if not validar_ubicacion(  # Verifica que la ubicación exista en el catálogo
                 pais_normalizado, estado_normalizado, municipio_normalizado, client=cliente_bd
             ):
                 raise ValueError(
@@ -222,10 +224,10 @@ def obtener_usuario(id_usuario, client=None):
 
 def iniciar_sesion(id_usuario, password_ingresada, client=None):
     usuario_encontrado = obtener_usuario(id_usuario, client=client)
-    if not usuario_encontrado:
+    if not usuario_encontrado:  # Valida si el usuario existe antes de comprobar clave
         return None
 
-    if verificar_password(password_ingresada, usuario_encontrado.get("passworduser")):
+    if verificar_password(password_ingresada, usuario_encontrado.get("passworduser")):  # Valida contraseña contra el hash guardado
         return usuario_encontrado
 
     return None
@@ -254,12 +256,12 @@ def listar_vehiculos(estado_operativo=None, tipo_vehiculo=None, client=None):
     cliente_bd = client or get_client()
     consulta_vehiculos = cliente_bd.table("vehiculos").select("*")
 
-    if estado_operativo:
+    if estado_operativo:  # Filtra vehículos por estado operativo si se indica
         consulta_vehiculos = consulta_vehiculos.eq(
             "estadooperativo", norm(estado_operativo)
         )
 
-    if tipo_vehiculo:
+    if tipo_vehiculo:  # Filtra vehículos por tipo si se indica
         consulta_vehiculos = consulta_vehiculos.eq("tipo_vehiculo", norm(tipo_vehiculo))
 
     resultado_vehiculos = consulta_vehiculos.order("id_vehiculo").execute()
@@ -286,7 +288,7 @@ def actualizar_estado_vehiculo(id_vehiculo, nuevo_estado, client=None):
         .eq("id_vehiculo", int(id_vehiculo))
         .execute()
     )
-    if not actualizacion_vehiculo.data:
+    if not actualizacion_vehiculo.data:  # Valida que exista el vehículo actualizado
         raise LookupError(f"No se encontró vehículo con id_vehiculo={id_vehiculo}")
     return actualizacion_vehiculo.data[0]
 
@@ -296,7 +298,65 @@ def actualizar_estado_vehiculo(id_vehiculo, nuevo_estado, client=None):
 # ---------------------------------------------------------------------------
 
 
+# Calcula un ETA inicial aproximado según distancia, alcance geográfico y tipo de vehículo
+def calcular_eta_defecto(
+    distancia,
+    pais_origen,
+    estado_origen,
+    municipio_origen,
+    pais_destino,
+    estado_destino,
+    municipio_destino,
+    tipo_vehiculo="",
+    eta_defecto_min=120.0,
+):
+    p_orig, e_orig, m_orig = (
+        norm(pais_origen),
+        norm(estado_origen),
+        norm(municipio_origen),
+    )
+    p_dest, e_dest, m_dest = (
+        norm(pais_destino),
+        norm(estado_destino),
+        norm(municipio_destino),
+    )
+    veh = norm(tipo_vehiculo)
+
+    km_raw = None
+    if distancia is not None and str(distancia).strip().lower() not in (  # Valida que distancia no sea vacía ni texto nulo
+        "",
+        "none",
+        "null",
+        "nan",
+    ):
+        km_raw = max(0.0, float(distancia))  # Convierte a float y evita distancias negativas
+
+    if km_raw is None:  # Sin distancia válida, devuelve el ETA base por defecto
+        return round(max(0.0, float(eta_defecto_min)), 2)
+
+    if "MOTO" in veh:  # Moto: mayor ritmo min/km en ciudad y menor margen fijo
+        min_por_km, margen_fijo = 2.2, 15.0
+    elif any(palabra in veh for palabra in ("CAMION", "PESADO", "CARGA", "FURGON")):  # Carga: menor min/km en vía, mayor margen fijo
+        min_por_km, margen_fijo = 1.35, 35.0
+    else:  # Vehículo estándar/otro: ritmo y margen intermedios
+        min_por_km, margen_fijo = 1.75, 20.0
+
+    if p_orig and p_dest and p_orig != p_dest:  # Distinto país: aplica mayor factor y recargo internacional
+        factor_ambito, recargo_fijo = 1.55, 60.0
+    elif e_orig and e_dest and e_orig != e_dest:  # Distinto estado (mismo país): aplica recargo interestatal moderado
+        factor_ambito, recargo_fijo = 1.25, 25.0
+    elif m_orig and m_dest and m_orig != m_dest:  # Distinto municipio (mismo estado): aplica recargo leve
+        factor_ambito, recargo_fijo = 1.05, 5.0
+    else:  # Misma ubicación/municipio: sin recargo adicional
+        factor_ambito, recargo_fijo = 1.0, 0.0
+
+    eta_min = (km_raw * min_por_km + margen_fijo) * factor_ambito + recargo_fijo
+    piso_minimo = 20.0 if (p_orig == p_dest and e_orig == e_dest) else 45.0  # Define piso mínimo mayor si cambia de estado/país
+    return round(max(piso_minimo, eta_min), 2)
+
+
 # Promedia duracion_real_min de envíos ENTREGADOS por tipo_vehiculo (municipio -> estado -> país)
+# o calcula un ETA por defecto según distancia, ruta y vehículo si aún no hay historial
 def calcular_eta_politica(
     id_vehiculo,
     pais_origen,
@@ -306,9 +366,9 @@ def calcular_eta_politica(
     estado_destino,
     municipio_destino,
     eta_defecto_min=120.0,
+    distancia=None,
     client=None,
 ):
-    _ = (pais_origen, estado_origen, municipio_origen)
     cliente_bd = client or get_client()
 
     pais_dest_norm = norm(pais_destino)
@@ -328,7 +388,6 @@ def calcular_eta_politica(
         else ""
     )
 
-    # Solo envíos ya entregados con duración real alimentan el promedio histórico
     consulta_envios_pais = (
         cliente_bd.table("envios")
         .select("id_vehiculo, pais_destino, estado_destino, municipio_destino, duracion_real_min")
@@ -347,9 +406,8 @@ def calcular_eta_politica(
         for vehiculo in (consulta_todos_vehiculos.data or [])
     }
 
-    if envios_entregados and tipo_vehiculo_actual:
+    if envios_entregados and tipo_vehiculo_actual:  # Valida si hay entregas previas y tipo de vehículo conocido
         df_envios = pd.DataFrame(envios_entregados)
-        # Se agrupa por tipo_vehiculo para aprovechar toda la flota del mismo tipo
         df_envios["tipo_vehiculo"] = df_envios["id_vehiculo"].map(
             lambda veh_id: mapa_tipo_por_vehiculo.get(int(veh_id), "")
             if pd.notna(veh_id)
@@ -364,26 +422,36 @@ def calcular_eta_politica(
 
         envios_mismo_tipo = df_envios[df_envios["tipo_vehiculo"] == tipo_vehiculo_actual]
 
-        if not envios_mismo_tipo.empty:
+        if not envios_mismo_tipo.empty:  # Valida si existen entregas históricas para el mismo tipo de vehículo
             envios_mismo_municipio = envios_mismo_tipo[
                 (envios_mismo_tipo["estado_destino"] == estado_dest_norm)
                 & (envios_mismo_tipo["municipio_destino"] == municipio_dest_norm)
             ]
-            if not envios_mismo_municipio.empty:
+            if not envios_mismo_municipio.empty:  # Prioriza promedio exacto del mismo municipio y estado
                 return round(float(envios_mismo_municipio["duracion_real_min"].mean()), 2)
 
             envios_mismo_estado = envios_mismo_tipo[
                 envios_mismo_tipo["estado_destino"] == estado_dest_norm
             ]
-            if not envios_mismo_estado.empty:
+            if not envios_mismo_estado.empty:  # Si no hay del municipio, promedia por estado
                 return round(float(envios_mismo_estado["duracion_real_min"].mean()), 2)
 
             return round(float(envios_mismo_tipo["duracion_real_min"].mean()), 2)
 
-    return round(max(0.0, float(eta_defecto_min)), 2)
+    return calcular_eta_defecto(
+        distancia=distancia,
+        pais_origen=pais_origen,
+        estado_origen=estado_origen,
+        municipio_origen=municipio_origen,
+        pais_destino=pais_destino,
+        estado_destino=estado_destino,
+        municipio_destino=municipio_destino,
+        tipo_vehiculo=tipo_vehiculo_actual,
+        eta_defecto_min=eta_defecto_min,
+    )
 
 
-# Crea el envío anulando eta_estimado_min y asignando siempre el promedio calculado
+# Crea el envío anulando eta_estimado_min y asignando el promedio o el ETA por defecto calculado
 def crear_envio(
     id_cliente,
     id_vehiculo,
@@ -405,7 +473,7 @@ def crear_envio(
     cliente_bd = client or get_client()
 
     cliente_normalizado = norm(id_cliente)
-    if not obtener_usuario(cliente_normalizado, client=cliente_bd):
+    if not obtener_usuario(cliente_normalizado, client=cliente_bd):  # Valida que el cliente exista en usuarios
         raise ValueError(f"No existe el usuario/cliente: {cliente_normalizado}")
 
     consulta_vehiculo = (
@@ -415,7 +483,7 @@ def crear_envio(
         .limit(1)
         .execute()
     )
-    if not consulta_vehiculo.data:
+    if not consulta_vehiculo.data:  # Valida que el vehículo exista en vehiculos
         raise ValueError(f"No existe vehículo con id_vehiculo={id_vehiculo}")
 
     pais_orig_norm = norm(pais_origen)
@@ -425,7 +493,7 @@ def crear_envio(
     estado_dest_norm = norm(estado_destino)
     municipio_dest_norm = norm(municipio_destino)
 
-    if not validar_ubicacion(
+    if not validar_ubicacion(  # Valida que el origen exista en el catálogo geográfico
         pais_orig_norm, estado_orig_norm, municipio_orig_norm, client=cliente_bd
     ):
         raise ValueError(
@@ -433,13 +501,15 @@ def crear_envio(
             f"{estado_orig_norm}, {pais_orig_norm}"
         )
 
-    if not validar_ubicacion(
+    if not validar_ubicacion(  # Valida que el destino exista en el catálogo geográfico
         pais_dest_norm, estado_dest_norm, municipio_dest_norm, client=cliente_bd
     ):
         raise ValueError(
             f"Destino no válido en catálogo: {municipio_dest_norm}, "
             f"{estado_dest_norm}, {pais_dest_norm}"
         )
+
+    distancia_normalizada = round(max(0.0, float(distancia)), 2)
 
     eta_promedio_min = calcular_eta_politica(
         id_vehiculo=id_vehiculo,
@@ -449,20 +519,19 @@ def crear_envio(
         pais_destino=pais_dest_norm,
         estado_destino=estado_dest_norm,
         municipio_destino=municipio_dest_norm,
+        distancia=distancia_normalizada,
         client=cliente_bd,
     )
 
     estado_norm = norm(estado_envio)
-    # Limpia valores vacíos o texto "None"/"null" para que Supabase guarde NULL y no falle
     salida_iso = _normalizar_fecha_iso(tiempo_salida)
     entrega_iso = _normalizar_fecha_iso(tiempo_entrega)
 
-    # Si se crea ya como ENTREGADO sin hora de entrega, registra la hora actual
-    if estado_norm == "ENTREGADO" and entrega_iso is None:
+    if estado_norm == "ENTREGADO" and entrega_iso is None:  # Asigna hora actual si nace ENTREGADO sin fecha de entrega
         entrega_iso = datetime.now().isoformat()
 
     duracion_normalizada = None
-    if duracion_real_min is not None and str(duracion_real_min).strip().lower() not in (
+    if duracion_real_min is not None and str(duracion_real_min).strip().lower() not in (  # Valida si duracion_real_min viene informada
         "",
         "none",
         "null",
@@ -479,7 +548,7 @@ def crear_envio(
         "pais_destino": pais_dest_norm,
         "estado_destino": estado_dest_norm,
         "municipio_destino": municipio_dest_norm,
-        "distancia": round(max(0.0, float(distancia)), 2),
+        "distancia": distancia_normalizada,
         "estado_envio": estado_norm,
         "eta_estimado_min": eta_promedio_min,
         "tiempo_salida": salida_iso,
@@ -495,10 +564,10 @@ def listar_envios(estado_envio=None, id_cliente=None, client=None):
     cliente_bd = client or get_client()
     consulta_envios = cliente_bd.table("envios").select("*")
 
-    if estado_envio:
+    if estado_envio:  # Filtra envíos por estado si se especifica
         consulta_envios = consulta_envios.eq("estado_envio", norm(estado_envio))
 
-    if id_cliente:
+    if id_cliente:  # Filtra envíos por cliente si se especifica
         consulta_envios = consulta_envios.eq("id_cliente", norm(id_cliente))
 
     resultado_envios = consulta_envios.order("id_envio", desc=True).execute()
@@ -523,7 +592,7 @@ def actualizar_estado_envio(
         .limit(1)
         .execute()
     )
-    if not consulta_actual.data:
+    if not consulta_actual.data:  # Valida que el envío exista antes de actualizar
         raise LookupError(f"No se encontró envío con id_envio={id_envio}")
 
     envio_actual = consulta_actual.data[0]
@@ -535,38 +604,36 @@ def actualizar_estado_envio(
     )
 
     fecha_entrega_dt = None
-    if tiempo_entrega is not None:
+    if tiempo_entrega is not None:  # Usa la fecha/hora de entrega enviada si existe
         fecha_entrega_dt = (
             tiempo_entrega
             if hasattr(tiempo_entrega, "timestamp")
             else datetime.fromisoformat(str(tiempo_entrega))
         )
-    elif estado_normalizado == "ENTREGADO":
-        # Alinea zona horaria con tiempo_salida si este viene con offset
-        if fecha_salida_dt is not None and fecha_salida_dt.tzinfo is not None:
+    elif estado_normalizado == "ENTREGADO":  # Si pasa a ENTREGADO sin fecha, toma la hora actual
+        if fecha_salida_dt is not None and fecha_salida_dt.tzinfo is not None:  # Conserva zona horaria de salida si la trae
             fecha_entrega_dt = datetime.now(fecha_salida_dt.tzinfo)
         else:
             fecha_entrega_dt = datetime.now()
 
-    if fecha_entrega_dt is not None:
+    if fecha_entrega_dt is not None:  # Guarda tiempo_entrega si se determinó una fecha válida
         campos_actualizar["tiempo_entrega"] = fecha_entrega_dt.isoformat()
 
-    # Calcula la duración real al entregar para alimentar el promedio de futuros envíos
-    if (
+    if (  # Calcula duracion_real_min al entregar si hay salida y entrega disponibles
         estado_normalizado == "ENTREGADO"
         and fecha_salida_dt is not None
         and fecha_entrega_dt is not None
     ):
-        if fecha_salida_dt.tzinfo is not None and fecha_entrega_dt.tzinfo is None:
+        if fecha_salida_dt.tzinfo is not None and fecha_entrega_dt.tzinfo is None:  # Alinea tzinfo si salida tiene zona y entrega no
             fecha_entrega_dt = fecha_entrega_dt.replace(tzinfo=fecha_salida_dt.tzinfo)
-        elif fecha_salida_dt.tzinfo is None and fecha_entrega_dt.tzinfo is not None:
+        elif fecha_salida_dt.tzinfo is None and fecha_entrega_dt.tzinfo is not None:  # Alinea tzinfo si entrega tiene zona y salida no
             fecha_salida_dt = fecha_salida_dt.replace(tzinfo=fecha_entrega_dt.tzinfo)
 
         minutos_reales = max(
             0.0, (fecha_entrega_dt - fecha_salida_dt).total_seconds() / 60.0
         )
         campos_actualizar["duracion_real_min"] = round(minutos_reales, 2)
-    elif duracion_real_min is not None:
+    elif duracion_real_min is not None:  # Si se pasa duración manual, la guarda normalizada
         campos_actualizar["duracion_real_min"] = round(
             max(0.0, float(duracion_real_min)), 2
         )
@@ -595,28 +662,27 @@ def obtener_envios_df(client=None):
     )
     df_envios = pd.DataFrame(consulta_vista.data or [])
 
-    if df_envios.empty:
+    if df_envios.empty:  # Devuelve DataFrame vacío sin calcular columnas si no hay filas
         return df_envios
 
     for columna_numerica in ["distancia", "eta_estimado_min", "duracion_real_min"]:
-        if columna_numerica in df_envios.columns:
+        if columna_numerica in df_envios.columns:  # Convierte columna numérica si existe en el DataFrame
             df_envios[columna_numerica] = pd.to_numeric(
                 df_envios[columna_numerica], errors="coerce"
             )
 
     for columna_fecha in ["tiempo_salida", "tiempo_entrega"]:
-        if columna_fecha in df_envios.columns:
+        if columna_fecha in df_envios.columns:  # Convierte columna de fecha a datetime si existe
             df_envios[columna_fecha] = pd.to_datetime(
                 df_envios[columna_fecha], errors="coerce"
             )
 
-    if "distancia" in df_envios.columns and "duracion_real_min" in df_envios.columns:
+    if "distancia" in df_envios.columns and "duracion_real_min" in df_envios.columns:  # Calcula min_por_km si están ambas columnas
         df_envios["min_por_km"] = (
             df_envios["duracion_real_min"] / df_envios["distancia"].replace(0, pd.NA)
         ).round(2)
 
-    # Desvío positivo significa que el envío tardó más de lo estimado inicialmente
-    if (
+    if (  # Calcula desvio_eta_min si están eta_estimado_min y duracion_real_min
         "eta_estimado_min" in df_envios.columns
         and "duracion_real_min" in df_envios.columns
     ):
@@ -640,7 +706,7 @@ def limpiar_base_datos(incluir_catalogos=False, client=None):
     cliente_bd.table("vehiculos").delete().neq("id_vehiculo", -1).execute()
     cliente_bd.table("usuarios").delete().not_.is_("id_usuario", "null").execute()
 
-    if incluir_catalogos:
+    if incluir_catalogos:  # Borra catálogos geográficos solo si se solicita explícitamente
         cliente_bd.table("municipios").delete().not_.is_("nombre", "null").execute()
         cliente_bd.table("estados").delete().not_.is_("nombre", "null").execute()
         cliente_bd.table("paises").delete().not_.is_("nombre", "null").execute()

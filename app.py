@@ -142,7 +142,6 @@ st.markdown(
             border-color: #334155 !important;
             border-radius: 12px;
         }
-        
         [data-stale="true"] {
             opacity: 1 !important;
             transition: none !important;
@@ -181,6 +180,25 @@ def _selector_ubicacion_supabase(prefijo: str, pais_default: str = "VENEZUELA"):
     municipios = obtener_municipios(pais_sel, edo_sel) if edo_sel else []
     muni_sel = c3.selectbox("Municipio", municipios, key=f"{prefijo}_muni") if municipios else ""
     return pais_sel, edo_sel, muni_sel
+
+
+def _tipo_vehiculo_texto(id_vehiculo, mapa_vehiculos: dict) -> str:
+    veh = mapa_vehiculos.get(id_vehiculo)
+    if not veh:
+        return "VEHÍCULO"
+    tipo = str(veh.get("tipo_vehiculo") or "VEHÍCULO").strip().upper()
+    return tipo or "VEHÍCULO"
+
+
+def _etiqueta_vehiculo(id_vehiculo, mapa_vehiculos: dict) -> str:
+    veh = mapa_vehiculos.get(id_vehiculo)
+    if not veh:
+        return f"Unidad #{id_vehiculo}"
+    tipo = _tipo_vehiculo_texto(id_vehiculo, mapa_vehiculos)
+    modelo = str(veh.get("modelo") or "").strip()
+    if modelo:
+        return f"#{id_vehiculo} • {tipo} ({modelo})"
+    return f"#{id_vehiculo} • {tipo}"
 
 
 # ==============================================================================
@@ -227,6 +245,7 @@ def render_login_registro():
                     if st.button("Crear Cuenta de Cliente", type="primary", use_container_width=True):
                         ok, msg = registrar_cliente(new_id, new_nombre, new_pass, pais_sel, edo_sel, muni_sel, direccion)
                         if ok:
+                            limpiar_cache_analitica()
                             st.success(msg)
                         else:
                             st.error(msg)
@@ -256,18 +275,48 @@ def render_panel_cliente(cliente: dict):
     )
 
     mis_envios = obtener_envios(id_cliente=cliente["id"])
+    flota = obtener_flota()
+    mapa_vehiculos = {v["id_vehiculo"]: v for v in flota}
+
     en_camino = [e for e in mis_envios if str(e.get("estado_envio", "")).upper() == "EN CAMINO"]
     entregados = [e for e in mis_envios if str(e.get("estado_envio", "")).upper() == "ENTREGADO"]
 
-    eta_actual = estimar_eta_ruta(
-        None,
-        cliente["pais"],
-        cliente["estado"],
-        cliente["municipio"],
-        cliente["pais"],
-        cliente["estado"],
-        cliente["municipio"],
-    )
+    etas_en_camino = [
+        float(e["eta_estimado_min"])
+        for e in en_camino
+        if e.get("eta_estimado_min") is not None
+    ]
+    etas_entregados = [
+        float(e["eta_estimado_min"])
+        for e in entregados
+        if e.get("eta_estimado_min") is not None
+    ]
+
+    if etas_en_camino:
+        env_activo = en_camino[0]
+        eta_actual = etas_en_camino[0]
+        tipo_veh = _tipo_vehiculo_texto(env_activo.get("id_vehiculo"), mapa_vehiculos)
+        etiqueta_kpi_eta = f"Tiempo aproximado en {tipo_veh}"
+        origen_eta_desc = f"Tiempo aproximado en {tipo_veh} para tu envío activo #{env_activo['id_envio']}."
+    elif etas_entregados:
+        env_ref = entregados[0]
+        eta_actual = sum(etas_entregados) / len(etas_entregados)
+        tipo_veh = _tipo_vehiculo_texto(env_ref.get("id_vehiculo"), mapa_vehiculos)
+        etiqueta_kpi_eta = f"Tiempo aproximado en {tipo_veh}"
+        origen_eta_desc = f"Promedio de tus envíos entregados en {tipo_veh}."
+    else:
+        eta_actual = estimar_eta_ruta(
+            None,
+            cliente["pais"],
+            cliente["estado"],
+            cliente["municipio"],
+            cliente["pais"],
+            cliente["estado"],
+            cliente["municipio"],
+        )
+        etiqueta_kpi_eta = "Tiempo aproximado a tu localización"
+        origen_eta_desc = "Calculado desde Supabase (Municipio → Estado → País)."
+
     eta_desglose = minutos_a_dhms(eta_actual)
     eta_texto = eta_desglose["texto"] if eta_desglose else "N/A"
 
@@ -275,13 +324,13 @@ def render_panel_cliente(cliente: dict):
     k1.metric("Mis Envíos Totales", len(mis_envios))
     k2.metric("Paquetes en Camino", len(en_camino))
     k3.metric("Paquetes Entregados", len(entregados))
-    k4.metric("ETA Estimado a tu Zona", eta_texto)
+    k4.metric(etiqueta_kpi_eta, eta_texto)
 
     st.write("")
     tab1, tab2, tab3 = st.tabs([
         "📦 Estado de Mis Envíos",
         "📬 Confirmar 'Recibí mi Paquete'",
-        "⏱️ Estimación Inteligente (ETA)",
+        "⏱️ Tiempo Aproximado de Entrega",
     ])
 
     with tab1:
@@ -294,14 +343,15 @@ def render_panel_cliente(cliente: dict):
                 for e in mis_envios:
                     est = str(e.get("estado_envio", "")).upper()
                     eta_val = e.get("eta_estimado_min")
+                    veh_txt = _etiqueta_vehiculo(e.get("id_vehiculo"), mapa_vehiculos)
+                    tipo_fila = _tipo_vehiculo_texto(e.get("id_vehiculo"), mapa_vehiculos)
 
                     if est == "ENTREGADO":
                         detalle = f"Entregado en {formatear_dhms(e.get('duracion_real_min'))}"
                     elif est == "EN CAMINO":
                         trans = calcular_minutos_transcurridos(e.get("tiempo_salida"))
                         if trans is not None:
-                            restante = max(0.0, float(eta_val or 0) - trans)
-                            detalle = f"En ruta: {formatear_dhms(trans)} (Faltan ~{formatear_dhms(restante)})"
+                            detalle = f"En ruta: {formatear_dhms(trans)}"
                         else:
                             detalle = "En ruta"
                     else:
@@ -309,11 +359,11 @@ def render_panel_cliente(cliente: dict):
 
                     filas.append({
                         "ID Envío": e["id_envio"],
-                        "Unidad #": e["id_vehiculo"],
+                        "Vehículo": veh_txt,
                         "Origen": f"{e.get('municipio_origen')}, {e.get('estado_origen')}",
                         "Destino": f"{e.get('municipio_destino')}, {e.get('estado_destino')}",
                         "Estado": est,
-                        "ETA Prometido": formatear_dhms(eta_val),
+                        f"Tiempo aproximado en {tipo_fila}": formatear_dhms(eta_val),
                         "Tiempo Transcurrido / Real": detalle,
                     })
                 st.dataframe(pd.DataFrame(filas), use_container_width=True, hide_index=True)
@@ -329,7 +379,8 @@ def render_panel_cliente(cliente: dict):
                 for e in en_camino:
                     trans = calcular_minutos_transcurridos(e.get("tiempo_salida"))
                     txt_t = f"{formatear_dhms(trans)} en ruta" if trans is not None else "En ruta"
-                    opciones[f"Envío #{e['id_envio']} — Unidad #{e['id_vehiculo']} ({txt_t})"] = e["id_envio"]
+                    veh_txt = _etiqueta_vehiculo(e.get("id_vehiculo"), mapa_vehiculos)
+                    opciones[f"Envío #{e['id_envio']} — {veh_txt} ({txt_t})"] = e["id_envio"]
 
                 seleccion = st.selectbox("Selecciona el paquete que acabas de recibir:", list(opciones.keys()))
                 if st.button("✅ Confirmar 'Recibí mi Paquete'", type="primary"):
@@ -344,7 +395,7 @@ def render_panel_cliente(cliente: dict):
 
     with tab3:
         with st.container(border=True):
-            st.markdown("#### Cálculo de Tiempo Estimado Histórico (Política en Cascada)")
+            st.markdown("#### Cálculo de Tiempo Aproximado (Política en Cascada)")
             c1, c2 = st.columns([1, 1.4])
             with c1:
                 st.markdown(f"**País:** {cliente['pais']}")
@@ -352,7 +403,7 @@ def render_panel_cliente(cliente: dict):
                 st.markdown(f"**Municipio:** {cliente['municipio']}")
                 st.markdown(f"**Dirección:** {cliente['direccion']}")
             with c2:
-                st.markdown("**Tiempo Estimado de Entrega (ETA)**")
+                st.markdown(f"**{etiqueta_kpi_eta}**")
                 if eta_desglose:
                     st.markdown(
                         f"""
@@ -378,8 +429,8 @@ def render_panel_cliente(cliente: dict):
                         unsafe_allow_html=True,
                     )
                 else:
-                    st.info("ETA no disponible.")
-                st.caption(f"Formato compacto: `{eta_texto}` • Calculado desde Supabase (Municipio → Estado → País).")
+                    st.info("Tiempo aproximado no disponible.")
+                st.caption(f"Formato compacto: `{eta_texto}` • {origen_eta_desc}")
 
 
 # ==============================================================================
@@ -391,7 +442,7 @@ def _render_tarjeta_heatmap(df_zonas: pd.DataFrame, fuente_sel: str, pais_sel: s
         c_head, c_ctrl = st.columns([1.2, 1.8])
         with c_head:
             st.markdown("#### Mapa de Calor Operativo")
-            st.caption("Cian: zonas activas • Gris: zonas de referencia con 0 envíos.")
+            st.caption("Zonas activas con escala ajustada para resaltar también volúmenes bajos de forma tenue.")
         with c_ctrl:
             metrica_mapa = st.radio(
                 "Indicador de intensidad del mapa:",
@@ -416,6 +467,7 @@ def _render_tarjeta_heatmap(df_zonas: pd.DataFrame, fuente_sel: str, pais_sel: s
                 )
         with col_rank:
             st.pyplot(plot_ranking_zonas(df_zonas), use_container_width=True)
+
 
 def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
     render_banner(
@@ -455,7 +507,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
         "📦 Despachar Envío",
         "🚁 Flota en Tiempo Real y Alertas",
         "👥 Gestión de Clientes",
-        "🗂️ Historial y Promedios ETA",
+        "🗂️ Historial y Tiempos Promedio",
     ])
 
     # --- PESTAÑA 1: DASHBOARD ANALÍTICO OMNITRACKER ---
@@ -469,7 +521,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
         sub1, sub2, sub3 = st.tabs([
             "📍 Cobertura y Mapas de Calor (P1, P2, P3, P5)",
             "🕒 Horarios y Días Pico (P4)",
-            "⏱️ Preparación, Transporte y Desviación ETA (P5, P6, P7)",
+            "⏱️ Preparación, Transporte y Desviación de Tiempo (P5, P6, P7)",
         ])
 
         with sub1:
@@ -509,7 +561,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
                     st.pyplot(plot_preparacion_vs_transporte(df_tiempos), use_container_width=True)
             with col_b:
                 with st.container(border=True):
-                    st.markdown("#### Precisión de Promesa de Entrega (P5 y P7)")
+                    st.markdown("#### Precisión de Tiempo Aproximado de Entrega (P5 y P7)")
                     st.pyplot(plot_eta_vs_real(df_tiempos), use_container_width=True)
 
     # --- PESTAÑA 2: DESPACHAR NUEVO ENVÍO (CON ORIGEN Y DISTANCIA PARA SUPABASE) ---
@@ -534,34 +586,44 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
                     for v in disp
                 }
 
-                cli_sel_label = col_f1.selectbox("Cliente Destinatario", list(opciones_cli.keys()))
-                veh_sel_label = col_f2.selectbox("Unidad / Vehículo Disponible", list(opciones_veh.keys()))
+                cli_sel_label = col_f1.selectbox("Cliente Destinatario", list(opciones_cli.keys()), key="despacho_cli_sel")
+                veh_sel_label = col_f2.selectbox("Unidad / Vehículo Disponible", list(opciones_veh.keys()), key="despacho_veh_sel")
                 cli_obj = opciones_cli[cli_sel_label]
                 veh_obj = opciones_veh[veh_sel_label]
 
                 st.markdown("**Punto de Origen del Despacho**")
-                p_orig, e_orig, m_orig = _selector_ubicacion_supabase("despacho_orig", pais_default=cli_obj.get("nombre_pais") or "VENEZUELA")
-
-                # Calcular distancia estimada Haversine como sugerencia inicial
-                la1, lo1 = obtener_coordenadas(m_orig, e_orig, p_orig)
-                la2, lo2 = obtener_coordenadas(cli_obj.get("nombre_municipio", ""), cli_obj.get("nombre_estado", ""), cli_obj.get("nombre_pais", ""))
-                dist_sugerida = calcular_distancia_haversine(la1, lo1, la2, lo2)
-                if dist_sugerida <= 0:
-                    dist_sugerida = 10.0
-
-                distancia_km = st.number_input("Distancia estimada de ruta (km)", min_value=0.1, value=float(dist_sugerida), step=0.5)
+                p_orig, e_orig, m_orig = _selector_ubicacion_supabase(
+                    "despacho_orig", pais_default=cli_obj.get("nombre_pais") or "VENEZUELA"
+                )
 
                 p_dest = cli_obj.get("nombre_pais") or "VENEZUELA"
                 e_dest = cli_obj.get("nombre_estado") or ""
                 m_dest = cli_obj.get("nombre_municipio") or ""
 
+                la1, lo1 = obtener_coordenadas(m_orig, e_orig, p_orig)
+                la2, lo2 = obtener_coordenadas(m_dest, e_dest, p_dest)
+                dist_sugerida = calcular_distancia_haversine(la1, lo1, la2, lo2)
+                if dist_sugerida <= 0:
+                    dist_sugerida = 10.0
+
+                clave_ruta = f"dist_km_{cli_obj['id_usuario']}_{p_orig}_{e_orig}_{m_orig}"
+                distancia_km = st.number_input(
+                    "Distancia estimada de ruta (km)",
+                    min_value=0.1,
+                    value=float(round(dist_sugerida, 2)),
+                    step=0.5,
+                    key=clave_ruta,
+                )
+
                 eta_prev = estimar_eta_ruta(
                     veh_obj["id_vehiculo"], p_orig, e_orig, m_orig, p_dest, e_dest, m_dest
                 )
+                tipo_veh_sel = str(veh_obj.get("tipo_vehiculo") or "VEHÍCULO").strip().upper()
 
                 st.info(
-                    f"**Resumen:** {m_orig}, {e_orig} → **{m_dest}, {e_dest}** ({cli_obj.get('direccion', '')}) • "
-                    f"**Distancia:** {distancia_km:.1f} km • **ETA estimado (Supabase):** {formatear_dhms(eta_prev)}"
+                    f"**Resumen:** {m_orig}, {e_orig} ({p_orig}) → **{m_dest}, {e_dest} ({p_dest})** "
+                    f"({cli_obj.get('direccion', '')}) • **Tipo de vehículo:** {tipo_veh_sel} • "
+                    f"**Distancia:** {distancia_km:.1f} km • **Tiempo aproximado en {tipo_veh_sel}:** {formatear_dhms(eta_prev)}"
                 )
 
                 if st.button("🚀 Despachar Envío Ahora", type="primary"):
@@ -577,6 +639,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
                         distancia_km=distancia_km,
                     )
                     if ok:
+                        limpiar_cache_analitica()
                         st.success(msg)
                         time.sleep(0.8)
                         st.rerun()
@@ -594,6 +657,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
             if c_b1.button("🛬 Recibir Retornando en Base", use_container_width=True):
                 cant, msg = confirmar_retorno_base()
                 if cant > 0:
+                    limpiar_cache_analitica()
                     st.success(msg)
                     time.sleep(0.7)
                     st.rerun()
@@ -603,6 +667,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
             if c_b2.button("🚨 Verificar Extravíos", use_container_width=True):
                 alertas = verificar_extraviados(UMBRAL_EXTRAVIO_MIN)
                 if alertas:
+                    limpiar_cache_analitica()
                     for a in alertas:
                         st.error(a)
                     time.sleep(1.2)
@@ -666,6 +731,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
                         else:
                             st.error(msg)
                     if actualizados > 0:
+                        limpiar_cache_analitica()
                         st.success(f"Se actualizaron {actualizados} unidad(es) en Supabase.")
                         time.sleep(0.7)
                         st.rerun()
@@ -683,6 +749,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
                 if st.form_submit_button("Registrar Nueva Unidad", type="primary"):
                     ok, msg = agregar_vehiculo(nueva_placa, nuevo_tipo, nuevo_modelo, nuevo_estado_ini)
                     if ok:
+                        limpiar_cache_analitica()
                         st.success(msg)
                         time.sleep(0.7)
                         st.rerun()
@@ -709,6 +776,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
                 if st.button("Registrar Cliente", type="primary", use_container_width=True):
                     ok, msg = registrar_cliente(cli_new_id, cli_new_nom, cli_new_pass, cli_pais, cli_edo, cli_muni, cli_dir)
                     if ok:
+                        limpiar_cache_analitica()
                         st.success(msg)
                         time.sleep(0.7)
                         st.rerun()
@@ -734,7 +802,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
                     )
                     st.dataframe(df_clientes, use_container_width=True, hide_index=True)
 
-    # --- PESTAÑA 5: HISTORIAL Y PROMEDIOS ETA (SUPABASE) ---
+    # --- PESTAÑA 5: HISTORIAL Y TIEMPOS PROMEDIO (SUPABASE) ---
     with tab_hist:
         with st.container(border=True):
             st.markdown("#### Bitácora de Envíos SkyTrack (Supabase)")
@@ -762,7 +830,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
         col_h1, col_h2 = st.columns(2)
         with col_h1:
             with st.container(border=True):
-                st.markdown("#### Promedios ETA por Estado (Entregados)")
+                st.markdown("#### Tiempos Promedio por Estado (Entregados)")
                 if not df_edos.empty:
                     st.dataframe(df_edos, use_container_width=True, hide_index=True)
                 else:
@@ -770,7 +838,7 @@ def render_panel_operador(operador: dict, fuente_sel: str, pais_sel: str):
 
         with col_h2:
             with st.container(border=True):
-                st.markdown("#### Promedios ETA por Municipio (Entregados)")
+                st.markdown("#### Tiempos Promedio por Municipio (Entregados)")
                 if not df_munis.empty:
                     st.dataframe(df_munis, use_container_width=True, hide_index=True)
                 else:

@@ -26,10 +26,10 @@ def formatear_dhms(minutos) -> str:
     return desglose["texto"] if desglose else "N/A"
 
 TOKEN_OPERADOR = os.getenv("TOKEN_OPERADOR", "SKYTRACK2026")
-UMBRAL_EXTRAVIO_MIN = 180.0
+UMBRAL_EXTRAVIO_MIN = 10080.0
 
 ESTADOS_VEHICULO = ["DISPONIBLE", "EN CAMINO", "RETORNANDO", "MANTENIMIENTO", "EXTRAVIADO"]
-TIPOS_VEHICULO = ["DRON", "MOTO", "FURGONETA", "CAMION"]
+TIPOS_VEHICULO = ["DRON", "MOTO", "FURGONETA", "CAMION", "AVION", "CARRO", "BARCO"]
 
 
 def _ahora_compatible(dt_ref: datetime) -> datetime:
